@@ -2,6 +2,7 @@
   "use strict";
   const HOME = "https://shopee.com.br/";
   const CURRENT_TASK_PREFIX = "latamShopeeCurrent:";
+  const REFRESH_TARGET_KEY = "latamShopeeRefreshTarget";
   const BROWSER_HOSTS = new Set(["shopee.com.br", "www.shopee.com.br"]);
   const SORT_KEYS = ["sortBy", "order", "minPrice", "maxPrice"];
   const CARD_SOURCE = "/__latam_collector_dom__/listing";
@@ -94,7 +95,7 @@
   }
 
   function queuedEntry(entry) {
-    return { ...entry, status: "queued", pages: [], saved: 0, added: 0, message: "" };
+    return { ...entry, status: "queued", pages: [], saved: 0, added: 0, skipped: 0, message: "" };
   }
 
   function currentListingTask(tab) {
@@ -299,8 +300,9 @@
             item.pages.push(page.fingerprint);
             item.saved += page.saved;
             item.added += page.added;
+            item.skipped = (item.skipped || 0) + (page.skipped || 0);
           }
-          item.message = `已确认第 ${item.pages.length} 页入库`;
+          item.message = `已处理第 ${item.pages.length} 页`;
           await io.save();
           if (state.pageLimit > 0 && item.pages.length >= state.pageLimit) {
             item.message = "达到本入口页数设置";
@@ -333,7 +335,7 @@
   }
 
   globalThis.LatAmQueue = {
-    HOME, CURRENT_TASK_PREFIX, CARD_SOURCE, publicShopeeUrl, listingEntry, keywordEntry, discoveryEntries,
+    HOME, CURRENT_TASK_PREFIX, REFRESH_TARGET_KEY, CARD_SOURCE, publicShopeeUrl, listingEntry, keywordEntry, discoveryEntries,
     queuedEntry, currentListingTask, categoryLinks, listingReceipt, listingCards, listingPagination, QueuePause, runQueue
   };
 })();

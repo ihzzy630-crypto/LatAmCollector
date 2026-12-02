@@ -277,6 +277,26 @@ test("The queue waits for local acknowledgement and rechecks the page before cli
   assert.equal(tab.requests.length, 1);
 });
 
+test("A category containing only previously collected products can still proceed to the next page", async () => {
+  const nextControl = {
+    matches: () => true, closest: () => null, getAttribute: () => null,
+    getClientRects: () => [{}], click: () => {}
+  };
+  const tab = createTab({
+    url: categoryUrl, nextControl,
+    onCapture: () => ({ ok: true, result: { products: 1, new_products: 0, skipped_products: 1 } })
+  });
+  await tab.loadList(recommendations());
+  const { receipt, status } = tab.message({ type: "LATAM_QUEUE_STATUS" });
+  assert.equal(receipt.phase, "saved");
+  assert.equal(receipt.saved, 0);
+  assert.equal(receipt.skipped, 1);
+  assert.equal(status.status, "done");
+  assert.match(status.message, /跳过 1 件已采集商品/);
+  const next = tab.message({ type: "LATAM_QUEUE_NEXT", scope: receipt.scope, receiptId: receipt.id });
+  assert.equal(next.action, "clicked");
+});
+
 test("An explicit queue restart after manual recovery saves the already loaded list", async () => {
   const tab = createTab();
   await tab.loadList(response({}, { status: 429 }));

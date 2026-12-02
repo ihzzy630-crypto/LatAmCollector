@@ -1,8 +1,20 @@
 "use strict";
 
-importScripts("review_core.js", "review_jobs.js");
+importScripts("queue_core.js", "review_core.js", "review_jobs.js");
 
 const API_URL = "http://127.0.0.1:8765/api/capture";
+const queue = globalThis.LatAmQueue;
+
+async function refreshProducts(data, sender) {
+  const listing = queue.listingEntry(data?.page_url);
+  if (!listing || sender.frameId !== 0 || !Number.isInteger(sender.tab?.id)) return false;
+  const key = queue.REFRESH_TARGET_KEY;
+  const target = (await chrome.storage.session.get(key))[key];
+  if (target?.tabId !== sender.tab.id || target.listingKey !== listing.key) return false;
+  const owner = await chrome.tabs.get(target.ownerTabId).catch(() => null);
+  return owner?.url === chrome.runtime.getURL("queue.html") &&
+    Boolean(queue.listingReceipt(data.source_url, data.page_url, data.payload));
+}
 
 async function updateState(result) {
   const current = await chrome.storage.local.get({
@@ -14,7 +26,7 @@ async function updateState(result) {
   });
   const next = {
     captureCount: current.captureCount + 1,
-    productCount: current.productCount + Number(result.products || 0),
+    productCount: current.productCount + Number(result.products || 0) - Number(result.skipped_products || 0),
     reviewCount: current.reviewCount + Number(result.reviews || 0),
     lastCapture: new Date().toISOString(),
     lastError: null
@@ -30,7 +42,7 @@ async function recordError(message) {
   await chrome.action.setBadgeText({ text: "!" });
 }
 
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type === "LATAM_BULK_STATUS") {
     (async () => {
       const data = message.data && typeof message.data === "object" ? message.data : {};
@@ -53,7 +65,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       const response = await fetch(API_URL, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(message.data)
+        body: JSON.stringify({ ...message.data, refresh_products: await refreshProducts(message.data, sender) })
       });
       const result = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(result.detail || `Local API returned ${response.status}`);

@@ -54,23 +54,27 @@
     const currentKey = queue?.listingEntry(globalThis.location?.href)?.key;
     if (list && list.listingKey === currentKey) {
       observation = {
-        ...list, id: `${performance.timeOrigin}:${++listSequence}`, phase: "saving", saved: 0, added: 0
+        ...list, id: `${performance.timeOrigin}:${++listSequence}`, phase: "saving"
       };
       listReceipt = observation;
       retryCapture = data;
     }
     let products = 0;
+    let skipped = 0;
     try {
       const response = await chrome.runtime.sendMessage({ type: "LATAM_CAPTURE", data: { ...capture, page_url: pageUrl } });
       if (response?.ok) {
         products = Number(response.result?.products) || 0;
+        skipped = Number(response.result?.skipped_products) || 0;
         if (reviewReceipt) {
           reviewReceipt.batch = response.result?.review_batch;
           reviewReceipt.phase = reviewReceipt.batch ? "saved" : "unlinked";
         }
         if (observation) {
-          observation.saved = products;
+          observation.saved = products - skipped;
           observation.added = Number(response.result?.new_products) || 0;
+          observation.skipped = skipped;
+          observation.refreshProducts = response.result?.refresh_products === true;
           observation.phase = products > 0 || observation.count === 0 ? "saved" : "error";
           if (observation === listReceipt && observation.phase === "saved") retryCapture = null;
         }
@@ -82,7 +86,7 @@
     if (reviewReceipt?.phase === "saving") reviewReceipt.phase = "error";
     if (Number.isSafeInteger(captureId)) {
       document.dispatchEvent(new CustomEvent(CAPTURE_RESULT_EVENT, {
-        detail: JSON.stringify({ captureId, products })
+        detail: JSON.stringify({ captureId, products, skipped })
       }));
     }
   }

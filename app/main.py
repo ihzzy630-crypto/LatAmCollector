@@ -35,7 +35,7 @@ from .review_capture import reconcile_review_identity, review_target
 PLATFORM_HOST = "127.0.0.1"
 PLATFORM_PORT = 8765
 PLATFORM_URL = f"http://{PLATFORM_HOST}:{PLATFORM_PORT}"
-APP_VERSION = "0.10.0"
+APP_VERSION = "0.10.1"
 
 
 def resource_path(relative: str) -> Path:
@@ -144,6 +144,7 @@ def product_query(params: dict[str, Any]) -> tuple[str, list[Any]]:
     mapping = {
         "platform": "platform = ?",
         "category": "category = ?",
+        "collection_status": "collection_status = ?",
     }
     for key, clause in mapping.items():
         if params.get(key):
@@ -274,6 +275,7 @@ def products(
     sales_quality: str = "",
     favorite: str = "",
     image_state: str = "",
+    collection_status: str = "",
     location: str = "",
     q: str = "",
     discovery: str = "",
@@ -577,7 +579,8 @@ def translate_product_reviews(product_id: int, request: Request):
 
 
 def import_payload(
-    payload: dict[str, Any], source: str = "数据导入", source_url: str = "", *, page_url: str = "",
+    payload: dict[str, Any], source: str = "数据导入", source_url: str = "", *,
+    page_url: str = "", skip_existing: bool = False,
 ) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise HTTPException(400, "JSON 顶层必须是对象")
@@ -592,23 +595,28 @@ def import_payload(
     reviews_found = parse_reviews(payload, platform)
     listing_source = shopee_listing_source(page_url) if platform == "shopee" else ""
     card_observation = platform == "shopee" and urlparse(source_url).path == SHOPEE_CARD_SOURCE
-    new_products = updated_products = new_reviews = updated_reviews = 0
+    new_products = updated_products = skipped_products = 0
+    new_reviews = updated_reviews = 0
     saved_review_ids: set[str] = set()
     batch = None
     with connect() as db:
         db.execute("BEGIN IMMEDIATE")
         captured_at = datetime.now(timezone.utc).isoformat(timespec="microseconds")
+        existing_columns = "id" if skip_existing else "*"
         for p in products_found:
+            existing = db.execute(
+                f"SELECT {existing_columns} FROM products WHERE platform=? AND shop_id=? AND item_id=?",
+                (p["platform"], p["shop_id"], p["item_id"]),
+            ).fetchone()
+            if existing and skip_existing:
+                skipped_products += 1
+                continue
             historical_available = p.pop("_historical_available", False)
             monthly_available = p.pop("_monthly_available", False)
             historical_observation = p.pop("_historical_observation", False)
             observed_sold = p["historical_sold"]
             observed_estimated = p["historical_sold_estimated"]
             p.update(first_seen_at=captured_at, listing_source=listing_source)
-            existing = db.execute(
-                "SELECT * FROM products WHERE platform=? AND shop_id=? AND item_id=?",
-                (p["platform"], p["shop_id"], p["item_id"]),
-            ).fetchone()
             if existing:
                 existing = dict(existing)
                 if CATEGORY_ORIGIN_RANK.get(existing["category_origin"], 0) > CATEGORY_ORIGIN_RANK[p["category_origin"]]:
@@ -656,12 +664,14 @@ def import_payload(
                     platform,item_id,shop_id,title,category,category_origin,price,historical_sold,monthly_sold,
                     historical_sold_text,monthly_sold_text,historical_sold_estimated,monthly_sold_estimated,
                     historical_sold_delta,monthly_sold_delta,price_delta,rating,review_count,created_at,
-                    shop_name,shop_location,product_url,image_url,raw_json,capture_count,last_changed_at,first_seen_at,listing_source
+                    shop_name,shop_location,product_url,image_url,raw_json,capture_count,last_changed_at,
+                    first_seen_at,listing_source,collection_status
                 ) VALUES (
                     :platform,:item_id,:shop_id,:title,:category,:category_origin,:price,:historical_sold,:monthly_sold,
                     :historical_sold_text,:monthly_sold_text,:historical_sold_estimated,:monthly_sold_estimated,
                     :historical_sold_delta,:monthly_sold_delta,:price_delta,:rating,:review_count,:created_at,
-                    :shop_name,:shop_location,:product_url,:image_url,:raw_json,:capture_count,:last_changed_at,:first_seen_at,:listing_source
+                    :shop_name,:shop_location,:product_url,:image_url,:raw_json,:capture_count,:last_changed_at,
+                    :first_seen_at,:listing_source,'new'
                 ) ON CONFLICT(platform,shop_id,item_id) DO UPDATE SET
                     title=excluded.title, category=excluded.category,
                     category_origin=excluded.category_origin, price=excluded.price,
@@ -728,7 +738,7 @@ def import_payload(
             (source_type if source_url else source, source_url, len(products_found), new_reviews + updated_reviews, new_products, new_reviews),
         )
     message = (
-        f"识别商品 {len(products_found)} 条（新增 {new_products}、更新 {updated_products}），"
+        f"识别商品 {len(products_found)} 条（新增 {new_products}、更新 {updated_products}、已采集跳过 {skipped_products}），"
         f"评论 {new_reviews + updated_reviews} 条（新增 {new_reviews}、更新 {updated_reviews}）"
     )
     add_log(source, message)
@@ -739,6 +749,7 @@ def import_payload(
         "reviews": new_reviews + updated_reviews,
         "new_products": new_products,
         "updated_products": updated_products,
+        "skipped_products": skipped_products,
         "new_reviews": new_reviews,
         "updated_reviews": updated_reviews,
         "review_batch": batch,
@@ -799,7 +810,11 @@ async def capture_from_chrome(request: Request):
         raise HTTPException(400, "不是已支持的数据接口")
     if not isinstance(payload, dict):
         raise HTTPException(400, "响应内容不是 JSON 对象")
-    result = import_payload(payload, f"Chrome采集助手/{platform}", source_url, page_url=page_url)
+    refresh_products = body.get("refresh_products") is True
+    result = import_payload(
+        payload, f"Chrome采集助手/{platform}", source_url, page_url=page_url, skip_existing=not refresh_products,
+    )
+    result["refresh_products"] = refresh_products
     result["platform"] = platform
     result["source_url"] = source_url
     return result

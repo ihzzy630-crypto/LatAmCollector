@@ -315,7 +315,9 @@
     const messages = {
       ready: `已识别本页 ${category.count} 件商品，可以保存到选品雷达`,
       running: `已识别本页 ${category.count} 件商品，正在入库`,
-      done: `本页 ${category.saved} 件商品已入库`,
+      done: category.skipped
+        ? `本页入库 ${category.saved} 件，跳过 ${category.skipped} 件已采集商品`
+        : `本页 ${category.saved} 件商品已入库`,
       error: `已识别本页 ${category.count} 件商品，入库未成功，可重试保存`
     };
     return {
@@ -326,12 +328,17 @@
 
   document.addEventListener(CAPTURE_RESULT_EVENT, (event) => {
     try {
-      const { captureId, products } = JSON.parse(event.detail || "{}");
+      const { captureId, products, skipped } = JSON.parse(event.detail || "{}");
       const category = shopeeCategory;
       if (!category || shopeeBlocked || category.captureId !== captureId || category.status !== "running") return;
-      category.saved = Number.isInteger(products) && products > 0 ? products : 0;
-      category.status = category.saved ? "done" : "error";
-      if (category.saved) category.payload = null;
+      if (Number.isInteger(products) && products > 0) {
+        category.skipped = Number(skipped) || 0;
+        category.saved = products - category.skipped;
+        category.status = "done";
+        category.payload = null;
+      } else {
+        category.status = "error";
+      }
     } catch (_) {}
   });
 

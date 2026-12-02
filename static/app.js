@@ -19,6 +19,7 @@ const subtitles = {
 };
 const categorySource = { platform: "平台品类", title: "按商品标题分类", legacy: "历史品类", manual: "手动分类", unknown: "待整理" };
 const listingSources = { category: "分类采集", search: "关键词搜索", newest: "最新上架排序" };
+const collectionLabels = { new: "全新采集", existing: "已采集过" };
 const discoveryViews = {
   all: "显示整个本地商品库。可继续按价格、销量和品类筛选。",
   recent: "过去 7 天首次入库的商品。上架日期仍以平台提供的时间为准。",
@@ -240,7 +241,7 @@ function readField(id) {
 
 function productParams(page) {
   const filterIds = ["q", "platform", "category", "min-price", "max-price", "sales-metric", "sales-quality", "min-sales",
-    "max-sales", "min-growth", "min-rating", "min-reviews", "location", "favorite", "image-state", "sort-by"];
+    "max-sales", "min-growth", "min-rating", "min-reviews", "location", "favorite", "image-state", "collection-status", "sort-by"];
   const params = new URLSearchParams({ page, page_size: 50 });
   for (const id of filterIds) params.set(id.replaceAll("-", "_"), readField(id));
   params.set("years", [...document.querySelectorAll(".product-year:checked")].map(box => box.value).join(","));
@@ -319,7 +320,8 @@ function renderProductFilterSummary(params) {
     ["min-reviews", "评论 ≥", params.get("min_reviews")], ["location", "地区", params.get("location")],
     ["sales-quality", "口径", ({ exact: "精确值", estimated: "估算档位" })[params.get("sales_quality")]],
     ["favorite", "", params.get("favorite") === "1" ? "只看收藏" : ""],
-    ["image-state", "", ({ with: "有图", missing: "缺图" })[params.get("image_state")]]
+    ["image-state", "", ({ with: "有图", missing: "缺图" })[params.get("image_state")]],
+    ["collection-status", "", collectionLabels[params.get("collection_status")]]
   ];
   const panel = byId("product-filter-summary");
   panel.innerHTML = conditions.filter(([, , value]) => value).map(([field, label, value]) => {
@@ -399,6 +401,12 @@ function discoverySource(product) {
   return `<span class="pill discovery-source" title="${escapeHtml(tip)}">${source}</span>`;
 }
 
+function collectionBadge(product) {
+  return product.collection_status === "new"
+    ? `<span class="pill good" title="升级后首次入库">${collectionLabels.new}</span>`
+    : `<span class="pill" title="升级前已入库">${collectionLabels.existing}</span>`;
+}
+
 function growthEvidence(product) {
   const from = number(product.growth_from_sold);
   const to = number(product.growth_to_sold);
@@ -419,7 +427,7 @@ function productCard(product) {
     <div class="card-content">
       <h3 class="product-title" title="${title}" lang="pt-BR">${title}</h3>
       <p class="shop-line" title="${shop}">${shop}</p>
-      <div class="card-meta">${productCategory(product)}${discoverySource(product)}${product.created_at ? `<span>${escapeHtml(shortDate(product.created_at))} 上架</span>` : ""}</div>
+      <div class="card-meta">${collectionBadge(product)}${productCategory(product)}${discoverySource(product)}${product.created_at ? `<span>${escapeHtml(shortDate(product.created_at))} 上架</span>` : ""}</div>
       <div class="card-price-line"><span class="price">${money(product.price)}</span>${platformRating(product)}</div>
       <div class="card-sales">
         <div><span class="sale-title">月销量</span>${salesMarkup(product, "monthly")}</div>
@@ -439,7 +447,7 @@ function productRow(product, metric) {
       <div>
         <b class="product-title" lang="pt-BR" title="${escapeHtml(product.title)}">${escapeHtml(product.title)}</b>
         <div class="table-meta">${platformTag(product.platform)}<span class="shop-line" title="${shop}">${shop}</span></div>
-        <div class="table-meta muted small">${discoverySource(product)}<span>采集 ${number(product.capture_count)} 次</span></div>
+        <div class="table-meta muted small">${collectionBadge(product)}${discoverySource(product)}<span>采集 ${number(product.capture_count)} 次</span></div>
         ${product.note ? `<span class="cell-detail product-row-note" title="${escapeHtml(product.note)}">备注 · ${escapeHtml(product.note)}</span>` : ""}
       </div>
     </div></td>

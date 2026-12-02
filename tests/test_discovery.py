@@ -19,12 +19,13 @@ class DiscoveryTests(TestCase):
         self.client = self.enterContext(TestClient(app))
         self.listing = "https://shopee.com.br/search?keyword=caneta&sortBy=ctime"
 
-    def capture(self, items, *, cards=False, page=None):
+    def capture(self, items, *, cards=False, page=None, refresh=False):
         endpoint = "/__latam_collector_dom__/listing" if cards else "/api/v4/search/search_items"
         return self.client.post("/api/capture", json={
             "source_url": "https://shopee.com.br" + endpoint,
             "page_url": page or self.listing,
             "payload": {"items": items},
+            "refresh_products": refresh,
         })
 
     def catalog(self, mode, **filters):
@@ -52,14 +53,43 @@ class DiscoveryTests(TestCase):
         self.assertEqual(original["note"], "Keep")
         self.assertIsNone(original["first_seen_at"])
 
+    def test_upgrade_marks_old_products_and_routine_capture_skips_their_updates(self):
+        recorded = datetime.now(timezone.utc).isoformat(timespec="microseconds")
+        with database.connect() as db:
+            db.execute("ALTER TABLE products DROP COLUMN collection_status")
+            db.execute(
+                """INSERT INTO products
+                   (shop_id, item_id, title, note, is_favorite, historical_sold, capture_count, first_seen_at)
+                   VALUES ('12', '440', 'Old pot', 'Keep', 1, 4, 3, ?)""",
+                (recorded,),
+            )
+        database.initialize()
+        older = {"shopid": 12, "itemid": 440, "name": "Changed title", "historical_sold": 30}
+        fresh = {**older, "shopid": 13, "name": "New pot"}
+        result = self.capture([older, fresh]).json()
+        self.assertEqual((result["new_products"], result["updated_products"], result["skipped_products"]), (1, 0, 1))
+        [old] = self.catalog("", collection_status="existing")
+        [new] = self.catalog("", collection_status="new")
+        self.assertEqual((old["title"], old["note"], old["is_favorite"]), ("Old pot", "Keep", 1))
+        self.assertEqual((old["historical_sold"], old["capture_count"], old["first_seen_at"]), (4, 3, recorded))
+        self.assertEqual((new["shop_id"], new["title"], new["capture_count"]), ("13", "New pot", 1))
+        self.assertEqual(self.capture([older, fresh]).json()["skipped_products"], 2)
+        with database.connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM product_sales_observations").fetchone()[0], 1)
+        self.assertEqual(self.capture([older], refresh=True).json()["updated_products"], 1)
+        database.initialize()
+        [updated] = self.catalog("", collection_status="existing")
+        self.assertEqual((updated["historical_sold"], updated["capture_count"], updated["note"]), (30, 4, "Keep"))
+        self.assertEqual(self.catalog("", collection_status="new")[0]["id"], new["id"])
+
     def test_growth_comparison_counts_a_real_zero_and_survives_an_unchanged_capture(self):
         product = {"shopid": 12, "itemid": 441, "name": "Caneta", "historical_sold": 0, "monthly_sold": 3,
                    "item_rating": {"rating_star": 4.5, "rating_count": [2]}}
         self.capture([product])
         self.assertEqual(self.catalog("growth"), [])
         for _ in range(2):
-            self.capture([{**product, "historical_sold": 28}])
-        response = self.capture([{"shopid": 12, "itemid": 441, "name": "Caneta", "price": 9}], cards=True)
+            self.capture([{**product, "historical_sold": 28}], refresh=True)
+        response = self.capture([{"shopid": 12, "itemid": 441, "name": "Caneta", "price": 9}], cards=True, refresh=True)
         self.assertEqual(response.status_code, 200)
         [growing] = self.catalog("growth", category="文具办公")
         self.assertEqual((growing["growth_from_sold"], growing["growth_to_sold"], growing["growth_delta"]), (0, 28, 28))
@@ -71,12 +101,12 @@ class DiscoveryTests(TestCase):
         baseline = {"shopid": 12, "itemid": 441, "name": "Caneta"}
         ambiguous = {**baseline, "itemid": 442}
         self.capture([{**baseline, "historical_sold": 15}, {**ambiguous, "sold": 2}])
-        self.capture([{**baseline, "historical_sold_text": "100+ Vendidos"}, {**ambiguous, "sold": 99}])
+        self.capture([{**baseline, "historical_sold_text": "100+ Vendidos"}, {**ambiguous, "sold": 99}], refresh=True)
         self.assertEqual(self.catalog("growth"), [])
-        self.capture([{**baseline, "historical_sold_text": "200+ Vendidos"}])
+        self.capture([{**baseline, "historical_sold_text": "200+ Vendidos"}], refresh=True)
         [band] = self.catalog("growth")
         self.assertEqual((band["growth_estimated"], band["growth_from_sold"], band["growth_to_sold"]), (1, 100, 200))
-        self.capture([{**baseline, "historical_sold": 35}])
+        self.capture([{**baseline, "historical_sold": 35}], refresh=True)
         [exact] = self.catalog("growth")
         self.assertEqual((exact["growth_estimated"], exact["growth_delta"]), (0, 20))
 

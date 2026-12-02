@@ -15,7 +15,7 @@
       <div>
         <p class="brand">LatAm Collector</p>
         <h1 id="page-title">Shopee 批量采集</h1>
-        <p id="page-description" class="muted">把巴西站的分类和葡语搜索词加入队列，逐个翻页并保存到本地选品雷达。</p>
+        <p id="page-description" class="muted">把巴西站的分类和葡语搜索词加入队列。常规采集会跳过已入库商品。</p>
       </div>
       <a class="button" href="http://127.0.0.1:8765/" target="_blank" rel="noopener">打开选品雷达 ↗</a>
     </header>
@@ -65,7 +65,7 @@
       <div class="section-title">
         <h2 id="queue-title">采集队列</h2>
         <div class="queue-actions">
-          <button id="requeue-done" data-edit class="quiet" type="button">重采已完成</button>
+          <button id="requeue-done" data-edit class="quiet" type="button" title="重新采集已完成的入口并更新商品销量和价格">重采已完成</button>
           <button id="clear-done" data-edit class="quiet" type="button">清理已完成</button>
         </div>
       </div>
@@ -85,7 +85,7 @@
       <p class="muted small">保持此标签页和本地平台运行。遇到验证或访问受限时，处理当前采集页后再点继续。</p>
       <div class="table-wrap">
         <table>
-          <thead><tr><th scope="col">采集入口</th><th scope="col">状态</th><th scope="col">页数</th><th scope="col">入库条次</th><th scope="col">新增商品</th><th id="operations" scope="col">操作</th></tr></thead>
+          <thead><tr><th scope="col">采集入口</th><th scope="col">状态</th><th scope="col">页数</th><th scope="col">入库条次</th><th scope="col">新增商品</th><th scope="col">跳过条次</th><th id="operations" scope="col">操作</th></tr></thead>
           <tbody id="entries"></tbody>
         </table>
       </div>

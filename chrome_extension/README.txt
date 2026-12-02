@@ -1,4 +1,4 @@
-LatAmCollector Chrome Helper v0.10.0
+LatAmCollector Chrome Helper v0.10.1
 
 Install:
 1. Open Chrome and visit chrome://extensions
@@ -20,6 +20,7 @@ Shopee category and keyword queue:
 4. Set the page limit for each entry and click 一键开始. Keep the queue tab and the local platform open.
 5. The queue waits for a local save before clicking a visible next-page control. It stops at the last page, the configured limit, or a repeated page for that entry.
 6. If Shopee requires login or verification or limits access, the queue pauses. Use 查看采集页 to check the current tab, then continue the queue after the product list is available again.
+7. Standard collection skips products already in the local catalog. Use 重采已完成 to refresh sales and prices for finished listings.
 
 The popup starts automatic pagination on the current Shopee category or search results, including the Popular sort. It keeps the existing listing and filters. Open the adjacent progress tab to review or pause the task.
 

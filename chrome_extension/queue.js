@@ -40,6 +40,7 @@ function render() {
   const done = state.entries.filter((entry) => entry.status === "done").length;
   const saved = state.entries.reduce((sum, entry) => sum + entry.saved, 0);
   const added = state.entries.reduce((sum, entry) => sum + entry.added, 0);
+  const skipped = state.entries.reduce((sum, entry) => sum + (entry.skipped || 0), 0);
   for (const input of document.querySelectorAll("[data-edit],#category-choices input")) input.disabled = locked;
   el("discover").disabled = locked || discovering;
   el("add-categories").disabled = locked || !choices.length;
@@ -51,7 +52,7 @@ function render() {
   el("show-worker").disabled = currentMode ? !state.entries.length : !current && !state.entries.some((entry) => entry.pages.length);
   if (document.activeElement !== el("page-limit")) el("page-limit").value = state.pageLimit;
   el("include-children").checked = state.includeChildren;
-  setText("queue-stats", `已结束 ${done}/${state.entries.length} 个入口 · 入库 ${number.format(saved)} 条次 · 新增 ${number.format(added)} 件`);
+  setText("queue-stats", `已结束 ${done}/${state.entries.length} 个入口 · 入库 ${number.format(saved)} 条次 · 新增 ${number.format(added)} 件 · 跳过 ${number.format(skipped)} 条次`);
   el("queue-status").dataset.status = state.status;
   const message = running && current ? `${current.label} · ${current.message}` : state.message;
   setText("queue-status", message || (currentMode ? "等待当前列表加载。" : "添加分类或搜索词后即可开始。"));
@@ -63,7 +64,8 @@ function render() {
     const tag = document.createElement("span");
     tag.className = "entry-kind";
     const kind = entry.kind === "category" ? "分类" : "搜索";
-    tag.textContent = core.listingEntry(entry.url)?.newest ? kind + " · 最新" : kind;
+    const sort = core.listingEntry(entry.url)?.newest ? " · 最新" : "";
+    tag.textContent = kind + sort + (entry.refreshProducts ? " · 更新销量" : "");
     const link = document.createElement("a");
     link.href = entry.url;
     link.target = "_blank";
@@ -81,6 +83,7 @@ function render() {
     row.insertCell().textContent = String(entry.pages.length);
     row.insertCell().textContent = number.format(entry.saved);
     row.insertCell().textContent = number.format(entry.added);
+    row.insertCell().textContent = number.format(entry.skipped || 0);
     if (!currentMode) {
       const remove = document.createElement("button");
       remove.type = "button";
@@ -96,7 +99,7 @@ function render() {
   if (!state.entries.length) {
     const row = document.createElement("tr");
     const cell = row.insertCell();
-    cell.colSpan = currentMode ? 5 : 6;
+    cell.colSpan = currentMode ? 6 : 7;
     cell.className = "empty";
     cell.textContent = "队列为空";
     rows.append(row);
@@ -219,9 +222,22 @@ async function workerTab() {
   }
 }
 
-async function openWorker(entry, active) {
-  const tab = await chrome.tabs.create({ url: entry.url, active });
+async function setRefreshTarget(entry, tabId) {
+  let target = null;
+  if (entry?.refreshProducts) {
+    const owner = await chrome.tabs.getCurrent();
+    target = { tabId, ownerTabId: owner.id, listingKey: core.listingEntry(entry.url).key };
+  }
+  await chrome.storage.session.set({ [core.REFRESH_TARGET_KEY]: target });
+}
+
+async function openWorker(entry, active, refresh = false) {
+  const tab = await chrome.tabs.create({ url: refresh ? "about:blank" : entry.url, active });
   await chrome.storage.session.set({ [WORKER_KEY]: tab.id });
+  if (refresh) {
+    await setRefreshTarget(entry, tab.id);
+    return chrome.tabs.update(tab.id, { url: entry.url });
+  }
   return tab;
 }
 
@@ -274,6 +290,7 @@ function runIO(signal) {
       allowPrepare = true;
       navigatingSince = Date.now();
       staleReceipt = "";
+      await setRefreshTarget(entry, tabId);
       return;
     }
     if (currentMode) {
@@ -291,10 +308,12 @@ function runIO(signal) {
       staleReceipt = snapshot?.receipt?.id || "";
       signal.throwIfAborted();
       tabId = worker.id;
+      await setRefreshTarget(entry, tabId);
+      signal.throwIfAborted();
       await chrome.tabs.update(tabId, { url: entry.url });
     } else {
       signal.throwIfAborted();
-      tabId = (await openWorker(entry, false)).id;
+      tabId = (await openWorker(entry, false, entry.refreshProducts)).id;
       staleReceipt = "";
     }
     allowPrepare = false;
@@ -305,6 +324,7 @@ function runIO(signal) {
     const started = Date.now();
     const deadline = started + 40000;
     let nextCardCheck = started + 3000;
+    let reloadedForRefresh = false;
     while (Date.now() < deadline) {
       signal.throwIfAborted();
       const tab = await chrome.tabs.get(tabId).catch(() => null);
@@ -324,7 +344,16 @@ function runIO(signal) {
           if (status.status === "running" && status.mode !== "category_page") {
             throw new core.QueuePause("采集页正在运行另一个任务，请暂停该任务后继续。");
           }
-          if (receipt?.id !== previous && receipt?.id !== staleReceipt && receipt?.phase === "saved") return receipt;
+          if (receipt?.id !== previous && receipt?.id !== staleReceipt && receipt?.phase === "saved") {
+            if (!entry.refreshProducts || receipt.refreshProducts || !receipt.count) return receipt;
+            if (reloadedForRefresh) throw new core.QueuePause("未能更新已采集商品。请重启新版平台并重新加载采集助手。");
+            // A paused entry may have loaded before the queue enabled refresh for this tab.
+            reloadedForRefresh = true;
+            staleReceipt = receipt.id;
+            signal.throwIfAborted();
+            await chrome.tabs.reload(tabId);
+            continue;
+          }
           if (allowPrepare && (receipt?.phase === "error" || ["ready", "stopped", "error"].includes(status.status))) {
             allowPrepare = false;
             signal.throwIfAborted();
@@ -410,8 +439,8 @@ el("clear-done").onclick = () => exclusive(async () => {
   await save();
 });
 el("requeue-done").onclick = () => exclusive(async () => {
-  state.entries = state.entries.map((entry) => entry.status === "done" ? core.queuedEntry(entry) : entry);
-  if (state.status === "done") Object.assign(state, { status: "idle", message: "已加入重新采集的入口。" });
+  state.entries = state.entries.map((entry) => entry.status === "done" ? core.queuedEntry({ ...entry, refreshProducts: true }) : entry);
+  if (state.status === "done") Object.assign(state, { status: "idle", message: "已加入重采入口。开始后会更新已采集商品的销量和价格。" });
   await save();
 });
 async function startRun() {
@@ -423,6 +452,7 @@ async function startRun() {
     await core.runQueue(state, runIO(controller.signal), controller.signal);
   } finally {
     controller = null;
+    await setRefreshTarget(null);
   }
 }
 

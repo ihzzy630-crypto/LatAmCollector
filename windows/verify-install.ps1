@@ -60,7 +60,7 @@ try {
     if ($dashboardResponse.StatusCode -ne 200 -or $dashboardResponse.Content -notlike '*/static/app.js*') {
         throw 'The updated radar page is missing.'
     }
-    foreach ($id in @('workspace-search', 'discovery-description', 'product-filter-summary', 'review-translate', 'review-translation-progress', 'review-keywords')) {
+    foreach ($id in @('workspace-search', 'discovery-description', 'collection-status', 'product-filter-summary', 'review-translate', 'review-translation-progress', 'review-keywords')) {
         if ($dashboardResponse.Content -notlike ('*id="' + $id + '"*')) { throw "The workbench is missing $id." }
     }
     foreach ($asset in @('app.css', 'app.js', 'review_tools.js')) {
@@ -84,11 +84,16 @@ try {
     if ($capture.new_products -ne 1) { throw 'The installed app could not save the test product.' }
     $repeat = $fixture | ConvertFrom-Json
     $repeat.payload.items[0].historical_sold = 17
-    Invoke-RestMethod -Uri "$url/api/capture" -Method Post -ContentType 'application/json' -Body ($repeat | ConvertTo-Json -Depth 5) | Out-Null
-    $discovery = Invoke-RestMethod -Uri "$url/api/products?discovery=recent"
+    $skipped = Invoke-RestMethod -Uri "$url/api/capture" -Method Post -ContentType 'application/json' -Body ($repeat | ConvertTo-Json -Depth 5)
+    if ($skipped.skipped_products -ne 1 -or $skipped.updated_products -ne 0) {
+        throw 'The installed app did not skip a known product.'
+    }
+    $repeat | Add-Member -NotePropertyName refresh_products -NotePropertyValue $true
+    $updated = Invoke-RestMethod -Uri "$url/api/capture" -Method Post -ContentType 'application/json' -Body ($repeat | ConvertTo-Json -Depth 5)
+    $discovery = Invoke-RestMethod -Uri "$url/api/products?discovery=recent&collection_status=new"
     $growth = Invoke-RestMethod -Uri "$url/api/products?discovery=growth"
     if ($discovery.total -ne 1 -or $discovery.items[0].listing_source -ne 'newest' -or
-        $growth.total -ne 1 -or $growth.items[0].growth_delta -ne 13) {
+        $updated.updated_products -ne 1 -or $growth.total -ne 1 -or $growth.items[0].growth_delta -ne 13) {
         throw 'The installed app did not preserve Shopee discovery and growth observations.'
     }
 
