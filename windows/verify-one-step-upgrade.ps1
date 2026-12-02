@@ -30,7 +30,10 @@ function Get-Asset([string]$tag, [string]$name, [string]$folder, [string]$hash) 
 function Wait-Version([string]$expected) {
     $deadline = [DateTime]::UtcNow.AddSeconds(60)
     do {
-        try { $live = Invoke-RestMethod -Uri "$base/api/system" -TimeoutSec 2 }
+        try {
+            $response = Invoke-WebRequest -Uri "$base/api/system" -TimeoutSec 2 -UseBasicParsing
+            $live = [Text.Encoding]::UTF8.GetString($response.RawContentStream.ToArray()) | ConvertFrom-Json
+        }
         catch { Start-Sleep -Milliseconds 400; continue }
         if ($live.version -ne $expected -or $live.database -ne $db) {
             throw "Platform reports the wrong version or database $($live | ConvertTo-Json -Compress)"
