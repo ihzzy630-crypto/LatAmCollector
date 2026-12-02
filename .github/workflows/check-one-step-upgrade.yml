@@ -11,3 +11,17 @@ jobs:
       - name: Test the versioned PowerShell upgrade with a v0.10.0 library
         shell: powershell
         run: .\windows\verify-one-step-upgrade.ps1
+
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Attach the verified updater to the existing release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload windows-v0.10.1 windows/LatAmCollector-Upgrade-0.10.1.ps1 --repo "$GITHUB_REPOSITORY"
