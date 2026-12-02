@@ -1,0 +1,13 @@
+name: Verify One-Step LatAmCollector Upgrade
+on:
+  push:
+    branches: [codex/verify-v0101-upgrade]
+
+jobs:
+  verify:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test the versioned PowerShell upgrade with a v0.10.0 library
+        shell: powershell
+        run: .\windows\verify-one-step-upgrade.ps1
