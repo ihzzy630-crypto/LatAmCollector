@@ -27,6 +27,7 @@ from openpyxl import Workbook
 from . import review_translation
 from .categories import CATEGORY_GROUPS, CATEGORY_ORIGIN_RANK, CATEGORIES, classify_stored_product
 from .database import DB_PATH, add_log, connect, initialize, normalize_existing_categories
+from .discovery import GROWTH_CATALOG, SHOPEE_CARD_SOURCE, record_sale, shopee_listing_source, window_start
 from .parser import detect_platform, parse_products, parse_reviews
 from .review_capture import reconcile_review_identity, review_target
 
@@ -34,7 +35,7 @@ from .review_capture import reconcile_review_identity, review_target
 PLATFORM_HOST = "127.0.0.1"
 PLATFORM_PORT = 8765
 PLATFORM_URL = f"http://{PLATFORM_HOST}:{PLATFORM_PORT}"
-APP_VERSION = "0.9.0"
+APP_VERSION = "0.10.0"
 
 
 def resource_path(relative: str) -> Path:
@@ -198,11 +199,16 @@ def product_query(params: dict[str, Any]) -> tuple[str, list[Any]]:
         where.append("(title LIKE ? OR shop_name LIKE ?)")
         term = "%" + str(params["q"]) + "%"
         values.extend([term, term])
+    if params.get("discovered_since"):
+        where.append("first_seen_at >= ?")
+        values.append(params["discovered_since"])
     return " AND ".join(where), values
 
 
-def category_counts(db: sqlite3.Connection, where: str, values: list[Any]) -> dict[str, int]:
-    rows = db.execute(f"SELECT category, COUNT(*) FROM products WHERE {where} GROUP BY category", values)
+def category_counts(
+    db: sqlite3.Connection, where: str, values: list[Any], catalog: str = "products",
+) -> dict[str, int]:
+    rows = db.execute(f"SELECT category, COUNT(*) FROM {catalog} WHERE {where} GROUP BY category", values)
     return {category: count for category, count in rows if category in CATEGORIES}
 
 
@@ -239,7 +245,7 @@ def enrich_product(item: dict[str, Any]) -> dict[str, Any]:
     item["opportunity_score"] = round(min(100.0, demand + proof + rating_score + recency + price_fit), 1)
     item["age_days"] = age_days
     if monthly >= 1000 and age_days is not None and age_days <= 730:
-        item["lifecycle"] = "新品爆发"
+        item["lifecycle"] = "新品热卖"
     elif monthly >= 1000:
         item["lifecycle"] = "稳定热卖"
     elif historical >= 1000 and monthly < 100:
@@ -270,15 +276,25 @@ def products(
     image_state: str = "",
     location: str = "",
     q: str = "",
-    sort_by: str = "monthly_sold",
+    discovery: str = "",
+    sort_by: str = "",
     sort_dir: str = "desc",
     page: int = 1,
     page_size: int = 50,
 ):
     page = max(page, 1)
     page_size = min(max(page_size, 1), 200)
-    where, values = product_query(locals())
-    facet_where, facet_values = product_query({**locals(), "category": ""})
+    sort_by = sort_by or {"growth": "discovery_growth", "recent": "first_seen"}.get(discovery, "monthly_sold")
+    cutoff = window_start()
+    params = {**locals(), "discovered_since": cutoff if discovery == "recent" else ""}
+    where, values = product_query(params)
+    facet_where, facet_values = product_query({**params, "category": ""})
+    catalog = "products"
+    if discovery == "growth":
+        catalog = f"({GROWTH_CATALOG})"
+        bounds = [cutoff[:10], cutoff] * 2
+        values = bounds + values
+        facet_values = bounds + facet_values
     sort_columns = {
         "historical_sold": "historical_sold",
         "monthly_sold": "monthly_sold",
@@ -288,21 +304,26 @@ def products(
         "reviews": "review_count",
         "newest": "created_at",
         "updated": "imported_at",
+        "first_seen": "first_seen_at",
     }
     direction = "ASC" if sort_dir.lower() == "asc" else "DESC"
     with connect() as db:
         db.execute("BEGIN")
-        counts = category_counts(db, facet_where, facet_values)
-        total = db.execute("SELECT COUNT(*) FROM products WHERE " + where, values).fetchone()[0]
+        counts = category_counts(db, facet_where, facet_values, catalog)
+        total = db.execute(f"SELECT COUNT(*) FROM {catalog} WHERE {where}", values).fetchone()[0]
         page = min(page, max(1, (total + page_size - 1) // page_size))
         if sort_by == "opportunity":
-            all_rows = [enrich_product(dict(row)) for row in db.execute("SELECT * FROM products WHERE " + where, values).fetchall()]
+            all_rows = [enrich_product(dict(row)) for row in db.execute(f"SELECT * FROM {catalog} WHERE {where}", values)]
             all_rows.sort(key=lambda row: (row["opportunity_score"], row["monthly_sold"], row["id"]), reverse=direction == "DESC")
             items = all_rows[(page - 1) * page_size:page * page_size]
         else:
-            order_column = sort_columns.get(sort_by, "monthly_sold")
+            if sort_by == "discovery_growth" and discovery == "growth":
+                order = f"growth_estimated ASC, growth_delta {direction}, growth_observed_at DESC"
+            else:
+                order_column = sort_columns.get(sort_by, "monthly_sold")
+                order = f"{order_column} {direction}"
             rows = db.execute(
-                f"SELECT * FROM products WHERE {where} ORDER BY {order_column} {direction}, id DESC LIMIT ? OFFSET ?",
+                f"SELECT * FROM {catalog} WHERE {where} ORDER BY {order}, id DESC LIMIT ? OFFSET ?",
                 values + [page_size, (page - 1) * page_size],
             ).fetchall()
             items = [enrich_product(dict(row)) for row in rows]
@@ -569,12 +590,21 @@ def import_payload(
         platform = detect_platform(payload)
     products_found = parse_products(payload, platform)
     reviews_found = parse_reviews(payload, platform)
+    listing_source = shopee_listing_source(page_url) if platform == "shopee" else ""
+    card_observation = platform == "shopee" and urlparse(source_url).path == SHOPEE_CARD_SOURCE
     new_products = updated_products = new_reviews = updated_reviews = 0
     saved_review_ids: set[str] = set()
     batch = None
     with connect() as db:
         db.execute("BEGIN IMMEDIATE")
+        captured_at = datetime.now(timezone.utc).isoformat(timespec="microseconds")
         for p in products_found:
+            historical_available = p.pop("_historical_available", False)
+            monthly_available = p.pop("_monthly_available", False)
+            historical_observation = p.pop("_historical_observation", False)
+            observed_sold = p["historical_sold"]
+            observed_estimated = p["historical_sold_estimated"]
+            p.update(first_seen_at=captured_at, listing_source=listing_source)
             existing = db.execute(
                 "SELECT * FROM products WHERE platform=? AND shop_id=? AND item_id=?",
                 (p["platform"], p["shop_id"], p["item_id"]),
@@ -584,11 +614,11 @@ def import_payload(
                 if CATEGORY_ORIGIN_RANK.get(existing["category_origin"], 0) > CATEGORY_ORIGIN_RANK[p["category_origin"]]:
                     p["category"] = existing["category"]
                     p["category_origin"] = existing["category_origin"]
-                if not p.pop("_historical_available", False):
+                if not historical_available:
                     p["historical_sold"] = existing["historical_sold"]
                     p["historical_sold_text"] = existing["historical_sold_text"]
                     p["historical_sold_estimated"] = existing["historical_sold_estimated"]
-                if not p.pop("_monthly_available", False):
+                if not monthly_available:
                     p["monthly_sold"] = existing["monthly_sold"]
                     p["monthly_sold_text"] = existing["monthly_sold_text"]
                     p["monthly_sold_estimated"] = existing["monthly_sold_estimated"]
@@ -601,16 +631,18 @@ def import_payload(
                 for nullable in ("shop_name", "shop_location", "product_url", "image_url"):
                     if not p.get(nullable):
                         p[nullable] = existing[nullable]
+                if card_observation:
+                    p["rating"] = existing["rating"]
+                    p["review_count"] = existing["review_count"]
+                    p["raw_json"] = existing["raw_json"] or p["raw_json"]
                 p["historical_sold_delta"] = int(p["historical_sold"] or 0) - int(existing["historical_sold"] or 0)
                 p["monthly_sold_delta"] = int(p["monthly_sold"] or 0) - int(existing["monthly_sold"] or 0)
                 p["price_delta"] = round(float(p["price"] or 0) - float(existing["price"] or 0), 2)
                 p["capture_count"] = int(existing["capture_count"] or 0) + 1
                 changed = any((p["historical_sold_delta"], p["monthly_sold_delta"], p["price_delta"]))
-                p["last_changed_at"] = datetime.now(timezone.utc).isoformat() if changed else existing["last_changed_at"]
+                p["last_changed_at"] = captured_at if changed else existing["last_changed_at"]
                 updated_products += 1
             else:
-                p.pop("_historical_available", None)
-                p.pop("_monthly_available", None)
                 p.update({
                     "historical_sold_delta": 0,
                     "monthly_sold_delta": 0,
@@ -619,17 +651,17 @@ def import_payload(
                     "last_changed_at": None,
                 })
                 new_products += 1
-            db.execute(
+            saved = db.execute(
                 """INSERT INTO products(
                     platform,item_id,shop_id,title,category,category_origin,price,historical_sold,monthly_sold,
                     historical_sold_text,monthly_sold_text,historical_sold_estimated,monthly_sold_estimated,
                     historical_sold_delta,monthly_sold_delta,price_delta,rating,review_count,created_at,
-                    shop_name,shop_location,product_url,image_url,raw_json,capture_count,last_changed_at
+                    shop_name,shop_location,product_url,image_url,raw_json,capture_count,last_changed_at,first_seen_at,listing_source
                 ) VALUES (
                     :platform,:item_id,:shop_id,:title,:category,:category_origin,:price,:historical_sold,:monthly_sold,
                     :historical_sold_text,:monthly_sold_text,:historical_sold_estimated,:monthly_sold_estimated,
                     :historical_sold_delta,:monthly_sold_delta,:price_delta,:rating,:review_count,:created_at,
-                    :shop_name,:shop_location,:product_url,:image_url,:raw_json,:capture_count,:last_changed_at
+                    :shop_name,:shop_location,:product_url,:image_url,:raw_json,:capture_count,:last_changed_at,:first_seen_at,:listing_source
                 ) ON CONFLICT(platform,shop_id,item_id) DO UPDATE SET
                     title=excluded.title, category=excluded.category,
                     category_origin=excluded.category_origin, price=excluded.price,
@@ -643,11 +675,15 @@ def import_payload(
                     capture_count=excluded.capture_count, last_changed_at=excluded.last_changed_at,
                     rating=excluded.rating,
                     review_count=excluded.review_count, created_at=excluded.created_at,
+                    listing_source=CASE WHEN products.listing_source='' THEN excluded.listing_source ELSE products.listing_source END,
                     shop_name=excluded.shop_name, shop_location=excluded.shop_location,
                     product_url=excluded.product_url, image_url=excluded.image_url,
-                    raw_json=excluded.raw_json, imported_at=CURRENT_TIMESTAMP""",
+                    raw_json=excluded.raw_json, imported_at=CURRENT_TIMESTAMP
+                    RETURNING id""",
                 p,
-            )
+            ).fetchone()
+            if source_url and platform == "shopee" and historical_observation and observed_sold >= 0:
+                record_sale(db, saved["id"], captured_at, observed_sold, observed_estimated)
         target = review_target(db, source_url, page_url, payload) if reviews_found and page_url else None
         for r in reviews_found:
             matches_target = target is not None and target.attach(r)
@@ -755,12 +791,14 @@ async def capture_from_chrome(request: Request):
         platform = "shein"
     if parsed_url.scheme != "https" or not platform:
         raise HTTPException(403, "只接受 Shopee 或 SHEIN 巴西站公开数据")
-    lowered_source_url = source_url.lower()
-    if not any(marker in lowered_source_url for marker in CAPTURE_URL_MARKERS[platform]):
+    page_url = str(body.get("page_url") or "")
+    if platform == "shopee" and parsed_url.path == SHOPEE_CARD_SOURCE:
+        if host not in {"shopee.com.br", "www.shopee.com.br"} or not shopee_listing_source(page_url):
+            raise HTTPException(400, "Shopee 商品卡片必须来自公开的分类或搜索页")
+    elif not any(marker in source_url.lower() for marker in CAPTURE_URL_MARKERS[platform]):
         raise HTTPException(400, "不是已支持的数据接口")
     if not isinstance(payload, dict):
         raise HTTPException(400, "响应内容不是 JSON 对象")
-    page_url = str(body.get("page_url") or "")
     result = import_payload(payload, f"Chrome采集助手/{platform}", source_url, page_url=page_url)
     result["platform"] = platform
     result["source_url"] = source_url

@@ -4,6 +4,7 @@
   const CURRENT_TASK_PREFIX = "latamShopeeCurrent:";
   const BROWSER_HOSTS = new Set(["shopee.com.br", "www.shopee.com.br"]);
   const SORT_KEYS = ["sortBy", "order", "minPrice", "maxPrice"];
+  const CARD_SOURCE = "/__latam_collector_dom__/listing";
   const PAGINATION = [
     ".shopee-mini-page-controller", ".shopee-page-controller", ".shopee-pagination",
     'nav[class*="pagination" i]', 'nav[aria-label*="pagina" i]', 'nav[aria-label*="pág" i]', 'nav[aria-label*="page" i]',
@@ -49,10 +50,13 @@
     const keyword = path === "/search" ? cleanLabel(original.searchParams.get("keyword")) : "";
     if (keyword) url.searchParams.set("keyword", keyword);
     for (const [name, value] of sort) url.searchParams.set(name, value);
+    const newest = sort.get("sortBy") === "ctime";
+    // Shopee may add the default descending order when it opens a newest listing.
+    if (newest && sort.get("order") === "desc") sort.delete("order");
     const suffix = sort.size ? "?" + sort.toString() : "";
     if (keyword) {
       const scope = "search:" + keyword.toLocaleLowerCase("pt-BR");
-      return { scope, key: scope + suffix, kind: "search", url: url.href, label: keyword };
+      return { scope, key: scope + suffix, kind: "search", newest, url: url.href, label: keyword };
     }
     if (!match) return null;
     const scope = "category:" + match[1];
@@ -62,7 +66,7 @@
         caption = cleanLabel(decodeURIComponent(path.split("/").at(-1)).replace(/-cat\.[\d.]+$/i, "").replace(/-/g, " "));
       } catch (_) {}
     }
-    return { scope, key: scope + suffix, kind: "category", url: url.href, label: caption || "分类 " + match[1] };
+    return { scope, key: scope + suffix, kind: "category", newest, url: url.href, label: caption || "分类 " + match[1] };
   }
 
   function keywordEntry(keyword) {
@@ -71,6 +75,22 @@
     const url = new URL("/search", HOME);
     url.searchParams.set("keyword", word);
     return listingEntry(url.href);
+  }
+
+  function discoveryEntries(entries, mode) {
+    const found = new Map();
+    for (const entry of entries) {
+      if (!entry) continue;
+      if (mode !== "newest") found.set(entry.key, entry);
+      if (mode === "newest" || mode === "both") {
+        const url = new URL(entry.url);
+        url.searchParams.set("sortBy", "ctime");
+        url.searchParams.set("order", "desc");
+        const recent = listingEntry(url.href, entry.label);
+        if (recent) found.set(recent.key, recent);
+      }
+    }
+    return [...found.values()];
   }
 
   function queuedEntry(entry) {
@@ -105,7 +125,8 @@
     if (!page || !source || (payload?.error && payload.error !== "0")) return null;
     const isSearch = /\/search_items\/?$/i.test(source.pathname);
     const isRecommend = /\/recommend_v2\/?$/i.test(source.pathname);
-    if (!isSearch && !(page.kind === "category" && isRecommend)) return null;
+    const fromCards = source.pathname === CARD_SOURCE;
+    if (!isSearch && !fromCards && !(page.kind === "category" && isRecommend)) return null;
     const responseKeyword = cleanLabel(source.searchParams.get("keyword"));
     if (page.kind === "search" && responseKeyword &&
         keywordEntry(responseKeyword)?.scope !== page.scope) return null;
@@ -125,7 +146,8 @@
       hash = Math.imul(hash ^ character.charCodeAt(0), 16777619);
     }
     const lastPage = isSearch && (payload.nomore === true || payload.data?.nomore === true);
-    return { scope: page.scope, kind: isSearch ? "search" : "recommendation", fingerprint: ids.size + ":" + (hash >>> 0), count: ids.size, lastPage };
+    return { scope: page.scope, listingKey: page.key, kind: fromCards ? "cards" : isSearch ? "search" : "recommendation",
+      fingerprint: ids.size + ":" + (hash >>> 0), count: ids.size, lastPage };
   }
 
   function displayed(element) {
@@ -139,9 +161,58 @@
       /(?:^|[-_\s])disabled(?:$|[-_\s])/.test(String(element.className || ""));
   }
 
+  function listingCardText(document, card) {
+    // Adjacent inline labels may appear concatenated in innerText, including price and sold count.
+    const walker = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
+    const parts = [];
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const parent = node.parentElement;
+      if (parent && !parent.closest('[data-sqe="name"]') && displayed(parent)) parts.push(node.textContent);
+    }
+    return parts.join(" ").replace(/\s+/g, " ");
+  }
+
+  function listingCards(document, pageUrl) {
+    if (!listingEntry(pageUrl)) return { items: [] };
+    const products = new Map();
+    const cards = document.querySelectorAll('.shopee-search-item-result__item,[data-sqe="item"]');
+    for (const card of cards) {
+      if (!displayed(card)) continue;
+      for (const link of card.querySelectorAll('a[href*="/product/"],a[href*="-i."]')) {
+        const url = publicShopeeUrl(link.getAttribute("href"), pageUrl);
+        const identity = /^\/product\/(\d+)\/(\d+)\/?$/.exec(url?.pathname) ||
+          /-i\.(\d+)\.(\d+)\/?$/.exec(url?.pathname);
+        if (!identity || !displayed(link)) continue;
+        const [, shopid, itemid] = identity;
+        const key = shopid + ":" + itemid;
+        if (products.has(key)) break;
+        const photo = link.querySelector("img") || card.querySelector("img");
+        const titleNode = card.querySelector('[data-sqe="name"]');
+        const name = cleanLabel(titleNode?.innerText || link.getAttribute("title") || photo?.alt ||
+          link.innerText?.split(/\r?\n/).find(Boolean));
+        const text = listingCardText(document, card);
+        const price = /R\$\s*(\d+(?:\s*\.\s*\d{3})*(?:\s*,\s*\d{1,2})?)/i.exec(text)?.[1];
+        const sales = /(\d+(?:\s*[.,]\s*\d+)*\s*(?:milh[ãõ](?:o|es)|mil|mi|k)?\s*\+?)\s*vendid[oa]s?(?<monthly>\s*\/\s*m[êe]s)?/i.exec(text);
+        const item = { shopid, itemid, name };
+        if (price) item.price = Number(price.replace(/\./g, "").replace(",", ".").replace(/\s+/g, ""));
+        const image = photo?.currentSrc || photo?.src;
+        if (image?.startsWith("https://")) item.image_url = image;
+        if (sales) {
+          const metric = sales.groups?.monthly ? "monthly_sold" : "historical_sold";
+          const digits = sales[1].trim().replace(/\s*([.,])\s*/g, "$1");
+          if (/^\d+(?:\.\d{3})*$/.test(digits)) item[metric] = Number(digits.replace(/\./g, ""));
+          else item[metric + "_text"] = digits + " Vendidos";
+        }
+        products.set(key, item);
+        break;
+      }
+    }
+    return { items: [...products.values()] };
+  }
+
   function staysInListing(control, page, pageUrl) {
     const href = control.getAttribute("href");
-    return !href || href.startsWith("#") || listingEntry(href, "", pageUrl)?.scope === page.scope;
+    return !href || href.startsWith("#") || listingEntry(href, "", pageUrl)?.key === page.key;
   }
 
   function nextLabel(value) {
@@ -262,7 +333,7 @@
   }
 
   globalThis.LatAmQueue = {
-    HOME, CURRENT_TASK_PREFIX, publicShopeeUrl, listingEntry, keywordEntry, queuedEntry, currentListingTask,
-    categoryLinks, listingReceipt, listingPagination, QueuePause, runQueue
+    HOME, CURRENT_TASK_PREFIX, CARD_SOURCE, publicShopeeUrl, listingEntry, keywordEntry, discoveryEntries,
+    queuedEntry, currentListingTask, categoryLinks, listingReceipt, listingCards, listingPagination, QueuePause, runQueue
   };
 })();

@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 const { test } = require("node:test");
 require("../chrome_extension/queue_core.js");
 require("../chrome_extension/queue_keywords.js");
-const { HOME, listingEntry, keywordEntry, categoryLinks, listingReceipt, listingPagination, runQueue, QueuePause } = globalThis.LatAmQueue;
+const { HOME, listingEntry, keywordEntry, discoveryEntries, categoryLinks, listingReceipt, listingPagination, runQueue, QueuePause } = globalThis.LatAmQueue;
 
 const rootUrl = HOME + "Casa-e-Construção-cat.11059983";
 const childUrl = HOME + "Decoração-cat.11059983.11059984";
@@ -35,6 +35,21 @@ test("Category discovery accepts only public category links in the open page", (
   }));
   const discovered = categoryLinks({ querySelectorAll: () => links }, rootUrl);
   assert.deepEqual(discovered.map(({ scope }) => scope), ["category:11059983.11059984", "category:11059983"]);
+});
+
+test("Discovery keeps the original and newest listings distinct and preserves price filters", () => {
+  const original = listingEntry(rootUrl + "?minPrice=32&page=2&utm_source=ignore", "Casa");
+  const keyword = keywordEntry("pote hermético");
+  const entries = discoveryEntries([original, keyword, keyword], "both");
+  assert.deepEqual(entries.map(entry => entry.newest), [false, true, false, true]);
+  const newest = entries[1];
+  assert.equal(new URL(newest.url).searchParams.get("minPrice"), "32");
+  assert.equal(new URL(newest.url).searchParams.get("page"), null);
+  assert.equal(listingEntry(rootUrl + "?sortBy=ctime&minPrice=32").key, newest.key);
+  assert.equal(discoveryEntries(entries, "newest").length, 2);
+  const returned = listingReceipt(HOME + "api/v4/search/search_items", newest.url, { items: [{ itemid: 7, shopid: 8 }] });
+  assert.equal(returned.listingKey, newest.key);
+  assert.notEqual(returned.listingKey, original.key);
 });
 
 test("Receipts are scoped to product lists and fingerprint unique products irrespective of order", () => {

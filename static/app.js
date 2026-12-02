@@ -18,9 +18,15 @@ const subtitles = {
   sources: "巴西站 Chrome 采集助手"
 };
 const categorySource = { platform: "平台品类", title: "按商品标题分类", legacy: "历史品类", manual: "手动分类", unknown: "待整理" };
+const listingSources = { category: "分类采集", search: "关键词搜索", newest: "最新上架排序" };
+const discoveryViews = {
+  all: "显示整个本地商品库。可继续按价格、销量和品类筛选。",
+  recent: "过去 7 天首次入库的商品。上架日期仍以平台提供的时间为准。",
+  growth: "比较近 7 天已采到的累计销量。精确增长优先，档位变化单独标记。"
+};
 
 const products = {
-  page: 1, pages: 1, items: [], request: 0, categoryGroups: [], entry: "",
+  page: 1, pages: 1, items: [], request: 0, categoryGroups: [], entry: "", discovery: "",
   view: matchMedia("(max-width: 760px)").matches ? "cards" : "table"
 };
 const reviews = { page: 1, pages: 1, scope: "", request: 0, keyword: null };
@@ -218,8 +224,10 @@ function applyPlatformPreset() {
   if (platform === "shein" || platform === "shopee") {
     const metric = platform === "shein" ? "historical" : "monthly";
     byId("sales-metric").value = metric;
-    byId("sort-by").value = metric + "_sold";
-    byId("min-sales").value = platform === "shein" ? "0" : "1000";
+    if (!products.discovery) {
+      byId("sort-by").value = metric + "_sold";
+      byId("min-sales").value = platform === "shein" ? "0" : "1000";
+    }
   }
   updateSalesLabel();
   loadProducts();
@@ -236,6 +244,7 @@ function productParams(page) {
   const params = new URLSearchParams({ page, page_size: 50 });
   for (const id of filterIds) params.set(id.replaceAll("-", "_"), readField(id));
   params.set("years", [...document.querySelectorAll(".product-year:checked")].map(box => box.value).join(","));
+  if (products.discovery) params.set("discovery", products.discovery);
   return params;
 }
 
@@ -246,16 +255,17 @@ function resetProductFilters({ defaults = false, allYears = false } = {}) {
     byId("min-sales").value = "";
   }
   if (allYears) document.querySelectorAll(".product-year").forEach(box => { box.checked = false; });
-  byId("sort-by").value = "monthly_sold";
+  const sort = { recent: "first_seen", growth: "discovery_growth" };
+  byId("sort-by").value = sort[products.discovery] || "monthly_sold";
   updateSalesLabel();
 }
 
 function clearProductFilters() {
-  resetProductFilters();
+  resetProductFilters({ allYears: Boolean(products.discovery) });
   byId("workspace-query").value = "";
   if (products.entry) {
-    history.replaceState(null, "", "?page=products");
-    products.entry = "";
+    products.entry = products.discovery ? "discovery=" + products.discovery : "";
+    history.replaceState(null, "", "?page=products" + (products.entry ? "&" + products.entry : ""));
   }
   loadProducts();
 }
@@ -265,9 +275,13 @@ function applyProductEntry(params) {
   for (const name of ["q", "category", "favorite"]) {
     if (params.get(name)) entry.set(name, params.get(name));
   }
+  const mode = params.get("discovery");
+  if (Object.hasOwn(discoveryViews, mode)) entry.set("discovery", mode);
   const key = entry.toString();
   if (key === products.entry) return;
   products.entry = key;
+  products.discovery = entry.get("discovery") || "";
+  renderDiscoveryView();
   resetProductFilters({ defaults: !key, allYears: Boolean(key) });
   byId("q").value = entry.get("q") || "";
   byId("workspace-query").value = byId("q").value;
@@ -279,6 +293,19 @@ function applyProductEntry(params) {
     select.value = category;
   }
   products.page = 1;
+}
+
+function renderDiscoveryView() {
+  const mode = products.discovery;
+  document.querySelectorAll("[data-discovery]").forEach(link => {
+    if (link.dataset.discovery === mode) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  });
+  const details = byId("discovery-description");
+  details.textContent = discoveryViews[mode] || "";
+  details.hidden = !mode;
+  byId("discovery-growth-sort").hidden = mode !== "growth";
+  byId("product-change-title").textContent = mode === "growth" ? "近 7 天增长" : "本次变化";
 }
 
 function renderProductFilterSummary(params) {
@@ -365,6 +392,22 @@ function platformRating(product) {
   return product.rating > 0 ? `<span class="star-value" title="平台商品评分">★ ${Number(product.rating).toFixed(2)}</span>` : '<span class="muted small">暂无评分</span>';
 }
 
+function discoverySource(product) {
+  const source = listingSources[product.listing_source];
+  if (!source) return "";
+  const tip = product.first_seen_at ? "首次入库 · " + localTimestamp(product.first_seen_at) : "已识别采集入口";
+  return `<span class="pill discovery-source" title="${escapeHtml(tip)}">${source}</span>`;
+}
+
+function growthEvidence(product) {
+  const from = number(product.growth_from_sold);
+  const to = number(product.growth_to_sold);
+  const period = escapeHtml(localTimestamp(product.growth_started_at) + " → " + localTimestamp(product.growth_observed_at));
+  return product.growth_estimated
+    ? `<span class="pill warn" title="${period}">档位上升</span><span class="cell-detail">${from} → ${to}</span>`
+    : `<span class="delta up" title="${period}">+${number(product.growth_delta)}</span><span class="cell-detail">${from} → ${to}</span>`;
+}
+
 function productCard(product) {
   const title = escapeHtml(product.title);
   const shop = escapeHtml(product.shop_name || "店铺未知");
@@ -376,12 +419,13 @@ function productCard(product) {
     <div class="card-content">
       <h3 class="product-title" title="${title}" lang="pt-BR">${title}</h3>
       <p class="shop-line" title="${shop}">${shop}</p>
-      <div class="card-meta">${productCategory(product)}${product.created_at ? `<span>${escapeHtml(shortDate(product.created_at))} 上架</span>` : ""}</div>
+      <div class="card-meta">${productCategory(product)}${discoverySource(product)}${product.created_at ? `<span>${escapeHtml(shortDate(product.created_at))} 上架</span>` : ""}</div>
       <div class="card-price-line"><span class="price">${money(product.price)}</span>${platformRating(product)}</div>
       <div class="card-sales">
         <div><span class="sale-title">月销量</span>${salesMarkup(product, "monthly")}</div>
         <div><span class="sale-title">累计销量</span>${salesMarkup(product, "historical")}</div>
       </div>
+      ${products.discovery === "growth" ? `<div class="card-growth">近 7 天 ${growthEvidence(product)}</div>` : ""}
       ${product.note ? `<p class="card-note" title="${escapeHtml(product.note)}">备注 · ${escapeHtml(product.note)}</p>` : ""}
       ${productActions(product)}
     </div>
@@ -395,14 +439,14 @@ function productRow(product, metric) {
       <div>
         <b class="product-title" lang="pt-BR" title="${escapeHtml(product.title)}">${escapeHtml(product.title)}</b>
         <div class="table-meta">${platformTag(product.platform)}<span class="shop-line" title="${shop}">${shop}</span></div>
-        <span class="cell-detail">采集 ${number(product.capture_count)} 次</span>
+        <div class="table-meta muted small">${discoverySource(product)}<span>采集 ${number(product.capture_count)} 次</span></div>
         ${product.note ? `<span class="cell-detail product-row-note" title="${escapeHtml(product.note)}">备注 · ${escapeHtml(product.note)}</span>` : ""}
       </div>
     </div></td>
     <td>${productCategory(product)}<span class="cell-detail">${escapeHtml(shortDate(product.created_at))}</span></td>
     <td><span class="price">${money(product.price)}</span><span class="cell-detail">${delta(product.price_delta, "R$ ")}</span></td>
     <td>${salesMarkup(product, "monthly", true)}</td><td>${salesMarkup(product, "historical", true)}</td>
-    <td>${delta(product[metric + "_sold_delta"])}</td>
+    <td>${products.discovery === "growth" ? growthEvidence(product) : delta(product[metric + "_sold_delta"])}</td>
     <td><strong class="score">${escapeHtml(product.opportunity_score)}</strong><span class="cell-detail">${escapeHtml(product.lifecycle)}</span></td>
     <td>${platformRating(product)}<span class="cell-detail">${number(product.review_count)} 条</span></td>
     <td>${productActions(product, true)}</td>
@@ -452,7 +496,12 @@ async function loadProducts(page = 1) {
     renderProductFilterSummary(params);
     byId("product-empty").hidden = data.items.length > 0;
     if (!data.items.length) {
-      byId("product-empty").innerHTML = emptyState("没有符合条件的商品", "可扩大价格、销量或品类范围。", '<button type="button" class="btn secondary" data-clear-products>清空筛选</button>');
+      const hints = {
+        recent: "采集分类或关键词列表后，新入库的商品会出现在这里。",
+        growth: "在 7 天内重采同一商品。采到两次可比的累计销量并出现增长后，就会出现在这里。"
+      };
+      byId("product-empty").innerHTML = emptyState("没有符合条件的商品", hints[products.discovery] || "可扩大价格、销量或品类范围。",
+        '<button type="button" class="btn secondary" data-clear-products>清空筛选</button>');
     }
     renderProducts();
   } catch (error) {

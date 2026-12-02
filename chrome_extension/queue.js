@@ -44,6 +44,7 @@ function render() {
   el("discover").disabled = locked || discovering;
   el("add-categories").disabled = locked || !choices.length;
   el("clear-done").disabled = locked || done === 0;
+  el("requeue-done").disabled = locked || done === 0;
   el("start").disabled = locked || !hasPending();
   el("start").textContent = state.status === "paused" && current ? "继续采集" : "一键开始";
   el("pause").disabled = !controller || controller.signal.aborted;
@@ -61,7 +62,8 @@ function render() {
     const listing = row.insertCell();
     const tag = document.createElement("span");
     tag.className = "entry-kind";
-    tag.textContent = entry.kind === "category" ? "分类" : "搜索";
+    const kind = entry.kind === "category" ? "分类" : "搜索";
+    tag.textContent = core.listingEntry(entry.url)?.newest ? kind + " · 最新" : kind;
     const link = document.createElement("a");
     link.href = entry.url;
     link.target = "_blank";
@@ -138,7 +140,7 @@ async function exclusive(work) {
 }
 
 function addEntries(entries) {
-  const existing = new Set(state.entries.map((entry) => entry.key));
+  const existing = new Set(state.entries.map((entry) => core.listingEntry(entry.url)?.key || entry.key));
   let count = 0;
   for (const entry of entries) {
     if (!entry || existing.has(entry.key)) continue;
@@ -160,6 +162,10 @@ function enqueue(entries, ignored = 0) {
     const repeats = entries.length - count;
     setText("edit-feedback", `已添加 ${count} 个入口${repeats ? `，重复 ${repeats} 个` : ""}${ignored ? `，跳过 ${ignored} 个无效链接` : ""}。`);
   });
+}
+
+function enqueueDiscovery(entries, ignored = 0) {
+  return enqueue(core.discoveryEntries(entries, el("listing-mode").value), ignored);
 }
 
 async function messageTab(tabId, type, extra = {}) {
@@ -250,8 +256,12 @@ function runIO(signal) {
   let allowPrepare = false;
   let localChecked = false;
 
+  function listingKey(entry) {
+    return core.listingEntry(entry.url)?.key;
+  }
+
   function matchesListing(entry, page) {
-    return currentMode ? page?.key === entry.key : page?.scope === entry.scope;
+    return Boolean(page && page.key === listingKey(entry));
   }
 
   async function arrive(entry, resuming, needsReview) {
@@ -294,6 +304,7 @@ function runIO(signal) {
   async function read(entry, previous) {
     const started = Date.now();
     const deadline = started + 40000;
+    let nextCardCheck = started + 3000;
     while (Date.now() < deadline) {
       signal.throwIfAborted();
       const tab = await chrome.tabs.get(tabId).catch(() => null);
@@ -306,7 +317,7 @@ function runIO(signal) {
         const status = snapshot?.status;
         if (status?.status === "blocked") throw new core.QueuePause(status.message, true);
         if (!matchesListing(entry, page) && Date.now() - navigatingSince > 2000) {
-          throw new core.QueuePause("Shopee 打开了另一个页面。请检查采集页，再打开当前入口。", true);
+          throw new core.QueuePause("商品列表、排序或筛选已改变。请检查采集页后继续。", true);
         }
         if (matchesListing(entry, page) && snapshot?.scope === entry.scope && status?.platform === "shopee") {
           const receipt = snapshot.receipt;
@@ -317,9 +328,12 @@ function runIO(signal) {
           if (allowPrepare && (receipt?.phase === "error" || ["ready", "stopped", "error"].includes(status.status))) {
             allowPrepare = false;
             signal.throwIfAborted();
-            await messageTab(tabId, "LATAM_QUEUE_PREPARE", { scope: entry.scope });
+            await messageTab(tabId, "LATAM_QUEUE_PREPARE", { scope: entry.scope, listingKey: page.key });
           } else if (receipt?.phase === "error") {
             throw new core.QueuePause("本页商品入库失败。请确认本地平台运行后继续。");
+          } else if (Date.now() >= nextCardCheck && receipt?.phase !== "saving") {
+            nextCardCheck = Date.now() + 1800;
+            await messageTab(tabId, "LATAM_QUEUE_PREPARE", { scope: entry.scope, listingKey: page.key, cards: true });
           }
         }
       }
@@ -333,7 +347,7 @@ function runIO(signal) {
     for (let attempt = 0; attempt < 10; attempt += 1) {
       signal.throwIfAborted();
       const result = await messageTab(tabId, "LATAM_QUEUE_NEXT", {
-        scope: entry.scope, listingKey: currentMode ? entry.key : undefined,
+        scope: entry.scope, listingKey: listingKey(entry),
         receiptId: page.id, lookForPagination: attempt === 0
       });
       if (result?.action === "clicked") return true;
@@ -349,7 +363,8 @@ function runIO(signal) {
   async function addChildren(entry) {
     const result = await messageTab(tabId, "LATAM_QUEUE_CATEGORIES");
     const children = (result?.entries || []).filter((child) => child.scope.startsWith(entry.scope + "."));
-    if (addEntries(children)) await save();
+    const mode = core.listingEntry(entry.url)?.newest ? "newest" : "original";
+    if (addEntries(core.discoveryEntries(children, mode))) await save();
   }
 
   return { arrive, read, next, addChildren, save };
@@ -358,17 +373,17 @@ function runIO(signal) {
 for (const [index, [group, words]] of keywordGroups.entries()) {
   el("keyword-group").add(new Option(`${group}（${words.length} 词）`, index));
 }
-el("add-group").onclick = () => enqueue(keywordGroups[el("keyword-group").value][1].map(core.keywordEntry));
-el("add-all").onclick = () => enqueue(keywordGroups.flatMap(([, words]) => words.map(core.keywordEntry)));
+el("add-group").onclick = () => enqueueDiscovery(keywordGroups[el("keyword-group").value][1].map(core.keywordEntry));
+el("add-all").onclick = () => enqueueDiscovery(keywordGroups.flatMap(([, words]) => words.map(core.keywordEntry)));
 el("add-custom").onclick = async () => {
   const lines = el("custom").value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   const entries = lines.map((line) => /^(?:[a-z][\w+.-]*:|\/\/|www\.|shopee\.com\.br\/)/i.test(line)
     ? core.listingEntry(/^https:\/\//i.test(line) ? line : "https://" + line)
     : core.keywordEntry(line)).filter(Boolean);
-  if (lines.length) await enqueue(entries, lines.length - entries.length);
+  if (lines.length) await enqueueDiscovery(entries, lines.length - entries.length);
 };
 el("discover").onclick = discover;
-el("add-categories").onclick = () => enqueue([...el("category-choices").querySelectorAll("input:checked")].map((input) => choices[Number(input.value)]));
+el("add-categories").onclick = () => enqueueDiscovery([...el("category-choices").querySelectorAll("input:checked")].map((input) => choices[Number(input.value)]));
 el("page-limit").onchange = () => {
   const value = pageLimit(el("page-limit").value);
   el("page-limit").value = value;
@@ -392,6 +407,11 @@ el("entries").onclick = (event) => {
 el("clear-done").onclick = () => exclusive(async () => {
   state.entries = state.entries.filter((entry) => entry.status !== "done");
   if (!state.entries.length) Object.assign(state, { status: "idle", message: "" });
+  await save();
+});
+el("requeue-done").onclick = () => exclusive(async () => {
+  state.entries = state.entries.map((entry) => entry.status === "done" ? core.queuedEntry(entry) : entry);
+  if (state.status === "done") Object.assign(state, { status: "idle", message: "已加入重新采集的入口。" });
   await save();
 });
 async function startRun() {
@@ -439,7 +459,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
     document.title = "Shopee 当前列表 · LatAm Collector";
     setText("page-title", "Shopee 当前列表");
     setText("page-description", "从原标签页的当前页继续翻页，直到 Shopee 的可用分页末尾。");
-    for (const id of ["sources", "options", "clear-done", "operations"]) el(id).hidden = true;
+    for (const id of ["listing-views", "sources", "options", "clear-done", "requeue-done", "operations"]) el(id).hidden = true;
   }
   await load();
   render();

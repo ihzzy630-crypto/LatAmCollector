@@ -129,18 +129,28 @@ def iter_product_nodes(payload: dict[str, Any]) -> Iterable[dict[str, Any]]:
                 yield unit["item"]
     if isinstance(data, dict) and isinstance(data.get("item"), dict):
         yield data["item"]
-    if isinstance(data, dict) and isinstance(data.get("items"), list):
-        for item in data["items"]:
-            if isinstance(item, dict):
-                yield item
-    if isinstance(data, dict) and (data.get("itemid") is not None or data.get("item_id") is not None):
-        yield data
+    if isinstance(data, dict):
+        for field in ("items", "products"):
+            if isinstance(data.get(field), list):
+                for node in data[field]:
+                    if isinstance(node, dict):
+                        yield node["item"] if isinstance(node.get("item"), dict) else node
+        if data.get("itemid") is not None or data.get("item_id") is not None:
+            yield data
     if isinstance(payload.get("item"), dict):
         yield payload["item"]
     if isinstance(payload.get("items"), list):
-        for item in payload["items"]:
-            if isinstance(item, dict):
-                yield item
+        for node in payload["items"]:
+            if isinstance(node, dict):
+                yield node["item"] if isinstance(node.get("item"), dict) else node
+
+
+def first_sale_count(*values: Any) -> int | None:
+    for value in values:
+        number = _number(value, -1.0)
+        if 0 <= number < 2**53 and number.is_integer():
+            return int(number)
+    return None
 
 
 def parse_shopee_products(payload: dict[str, Any]) -> list[dict[str, Any]]:
@@ -164,13 +174,18 @@ def parse_shopee_products(payload: dict[str, Any]) -> list[dict[str, Any]]:
         title = str(asset.get("name") or data.get("name") or node.get("display_name") or "未命名商品")
         category, category_origin = classify_product("shopee", title, node)
         raw_price = price_info.get("price") or (asset.get("display_price") or {}).get("price") or data.get("price") or data.get("price_min")
-        historical_text = (sold_info.get("historical_sold_count_text") or
-                           sold_info.get("display_sold_count_text") or data.get("historical_sold_text"))
-        monthly_text = (sold_info.get("monthly_sold_count_text") or
-                        sold_info.get("local_monthly_sold_count_text") or data.get("monthly_sold_text"))
-        historical_raw = (sold_info.get("historical_sold_count") or data.get("historical_sold") or
-                          data.get("sold"))
-        monthly_raw = sold_info.get("monthly_sold_count") or data.get("monthly_sold")
+        displayed_sales = sold_info.get("display_sold_count_text")
+        displayed_monthly = bool(re.search(r"(?:/|por)\s*m[êe]s", str(displayed_sales or ""), re.I))
+        historical_text = (sold_info.get("historical_sold_count_text") or data.get("historical_sold_text") or
+                           (None if displayed_monthly else displayed_sales))
+        monthly_text = (sold_info.get("monthly_sold_count_text") or sold_info.get("local_monthly_sold_count_text") or
+                        data.get("monthly_sold_text") or (displayed_sales if displayed_monthly else None))
+        historical_raw = first_sale_count(sold_info.get("historical_sold_count"), data.get("historical_sold"))
+        published_history = bool(re.search(r"\d", str(historical_text or "")))
+        comparable_history = historical_raw is not None or published_history
+        if not comparable_history:
+            historical_raw = first_sale_count(data.get("sold"))
+        monthly_raw = first_sale_count(sold_info.get("monthly_sold_count"), data.get("monthly_sold"))
         historical = int(_number(historical_raw)) if historical_raw is not None else sold_from_text(historical_text)
         monthly = int(_number(monthly_raw)) if monthly_raw is not None else sold_from_text(monthly_text)
         counts = rating_info.get("rating_count") or []
@@ -191,8 +206,9 @@ def parse_shopee_products(payload: dict[str, Any]) -> list[dict[str, Any]]:
                 "monthly_sold_text": monthly_text,
                 "historical_sold_estimated": int(historical_raw is None and bool(historical_text)),
                 "monthly_sold_estimated": int(monthly_raw is None and bool(monthly_text)),
-                "_historical_available": historical_raw is not None or historical_text is not None,
-                "_monthly_available": monthly_raw is not None or monthly_text is not None,
+                "_historical_available": historical_raw is not None or published_history,
+                "_historical_observation": comparable_history,
+                "_monthly_available": monthly_raw is not None or bool(re.search(r"\d", str(monthly_text or ""))),
                 "rating": round(_number(rating_info.get("rating_star")), 3),
                 "review_count": review_count,
                 "created_at": created_at,

@@ -36,7 +36,7 @@
     const status = current && scope ? { ...current, platform: "shopee" } : current;
     return {
       scope, key: listing?.key, status,
-      receipt: scope && scope === listReceipt?.scope ? listReceipt : null
+      receipt: listing && listing.key === listReceipt?.listingKey ? listReceipt : null
     };
   }
 
@@ -51,8 +51,8 @@
     }
     const list = queue?.listingReceipt(capture.source_url, pageUrl, capture.payload);
     let observation = null;
-    const currentScope = queue?.listingEntry(globalThis.location?.href)?.scope;
-    if (list && list.scope === currentScope) {
+    const currentKey = queue?.listingEntry(globalThis.location?.href)?.key;
+    if (list && list.listingKey === currentKey) {
       observation = {
         ...list, id: `${performance.timeOrigin}:${++listSequence}`, phase: "saving", saved: 0, added: 0
       };
@@ -84,6 +84,18 @@
       document.dispatchEvent(new CustomEvent(CAPTURE_RESULT_EVENT, {
         detail: JSON.stringify({ captureId, products })
       }));
+    }
+  }
+
+  function saveVisibleCards(receipt) {
+    if (["saving", "error"].includes(receipt?.phase)) return;
+    const pageUrl = location.href;
+    const payload = queue.listingCards(document, pageUrl);
+    if (!payload.items.length) return;
+    const sourceUrl = new URL(queue.CARD_SOURCE, queue.HOME).href;
+    const cards = queue.listingReceipt(sourceUrl, pageUrl, payload);
+    if (cards && cards.fingerprint !== receipt?.fingerprint) {
+      forwardCapture({ source_url: sourceUrl, page_url: pageUrl, payload });
     }
   }
 
@@ -127,7 +139,10 @@
 
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (message?.type === "LATAM_GET_SHOPEE_STATUS") {
-      const status = readMainStatus();
+      let status = readMainStatus();
+      if (status?.status === "idle" && queue.listingCards(document, location.href).items.length) {
+        status = { platform: "shopee", status: "ready", message: "已识别公开商品卡片" };
+      }
       sendResponse({ ok: status !== null, status });
       return false;
     }
@@ -142,11 +157,15 @@
       return false;
     }
     if (message?.type === "LATAM_QUEUE_PREPARE") {
-      const { scope, receipt, status } = queuePageState();
-      const healthy = scope && scope === message.scope && status && status.status !== "blocked" &&
+      const { scope, key, receipt, status } = queuePageState();
+      const healthy = scope && scope === message.scope && (!message.listingKey || key === message.listingKey) &&
+        status && status.status !== "blocked" &&
         (status.status !== "running" || status.mode === "category_page");
       if (healthy) {
-        if (status.mode !== "category_page" && receipt?.phase === "error" && retryCapture) {
+        if (message.cards === true) {
+          saveVisibleCards(receipt);
+        } else if (receipt?.phase === "error" && retryCapture &&
+            (status.mode !== "category_page" || receipt.kind === "cards")) {
           forwardCapture(retryCapture);
         } else {
           dispatchCommand({ action: "queue_prepare" });

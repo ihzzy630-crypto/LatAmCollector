@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>LatAm Collector</title>
-  <link rel="stylesheet" href="/static/app.css?v=0.9.0">
-  <script src="/static/review_tools.js?v=0.9.0" defer></script>
-  <script src="/static/app.js?v=0.9.0" defer></script>
+  <link rel="stylesheet" href="/static/app.css?v=0.10.0">
+  <script src="/static/review_tools.js?v=0.10.0" defer></script>
+  <script src="/static/app.js?v=0.10.0" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">跳到内容</a>
@@ -79,7 +79,10 @@
                   <small>查看已收藏商品 <span aria-hidden="true">↗</span></small>
                 </a>
               </div>
-              <a class="btn catalog-action" href="?page=products" data-route>打开选品雷达 <span aria-hidden="true">→</span></a>
+              <div class="actions">
+                <a class="btn catalog-action" href="?page=products" data-route>打开选品雷达 <span aria-hidden="true">→</span></a>
+                <a class="btn catalog-discovery" href="?page=products&amp;discovery=recent" data-route>最近新发现 <span aria-hidden="true">↗</span></a>
+              </div>
             </section>
             <section class="panel workflow-summary" aria-labelledby="workflow-title">
               <div class="panel-head"><h2 id="workflow-title">采集与任务</h2></div>
@@ -118,6 +121,15 @@
         </section>
 
         <section id="products" class="page" aria-labelledby="page-title" hidden>
+          <section class="panel discovery-panel" aria-label="商品范围">
+            <nav class="discovery-nav" aria-label="商品库视图">
+              <a href="?page=products" data-route data-discovery aria-current="page">常用筛选</a>
+              <a href="?page=products&amp;discovery=all" data-route data-discovery="all">全部入库</a>
+              <a href="?page=products&amp;discovery=recent" data-route data-discovery="recent">最近新发现</a>
+              <a href="?page=products&amp;discovery=growth" data-route data-discovery="growth">近 7 天增长</a>
+            </nav>
+            <p id="discovery-description" class="muted small" hidden></p>
+          </section>
           <form id="product-filter" class="panel filter-panel radar-filter" aria-labelledby="product-filter-title">
             <h2 id="product-filter-title">筛选商品</h2>
             <div class="filter-grid product-primary">
@@ -171,8 +183,9 @@
                   <select id="sort-by">
                     <option value="monthly_sold">月销量</option><option value="historical_sold">累计销量</option>
                     <option value="growth">本次销量变化</option><option value="opportunity">选品参考分</option>
-                    <option value="newest">最新上架</option><option value="rating">评分</option><option value="reviews">评论数</option>
+                    <option value="newest">最新上架</option><option value="first_seen">首次入库</option><option value="rating">评分</option><option value="reviews">评论数</option>
                     <option value="price">价格</option><option value="updated">最近采集</option>
+                    <option id="discovery-growth-sort" value="discovery_growth" hidden>近 7 天累计增长</option>
                   </select>
                 </label>
                 <div class="segmented" role="group" aria-label="商品展示方式">
@@ -185,7 +198,7 @@
             <div id="product-cards" class="product-grid" hidden></div>
             <div id="product-table" class="panel table-scroll radar-table" role="region" aria-label="选品表格" tabindex="0" hidden>
               <table class="products-table">
-                <thead><tr><th>商品</th><th>品类 / 上架</th><th>价格</th><th>月销量</th><th>累计销量</th><th>本次变化</th><th>参考分</th><th>评分 / 评论</th><th>操作</th></tr></thead>
+                <thead><tr><th>商品</th><th>品类 / 上架</th><th>价格</th><th>月销量</th><th>累计销量</th><th id="product-change-title">本次变化</th><th>参考分</th><th>评分 / 评论</th><th>操作</th></tr></thead>
                 <tbody id="product-rows"></tbody>
               </table>
             </div>
@@ -303,7 +316,7 @@
           <div class="source-grid">
             <section class="panel service-card platform-card shopee-card">
               <span class="platform-tag shopee">Shopee</span><h2>Shopee 巴西</h2>
-              <p>采集分类、搜索列表、商品详情和已加载的评论。可自动翻商品列表并补齐历史缩略图。</p>
+              <p>在 Chrome 助手的批量采集队列加入分类或葡语关键词，选择「原排序 + 最新上架」覆盖不同的列表。</p>
               <a class="text-link" href="https://shopee.com.br/" target="_blank" rel="noreferrer">打开 Shopee <span aria-hidden="true">↗</span></a>
             </section>
             <section class="panel service-card platform-card shein-card">

@@ -69,10 +69,25 @@ def initialize() -> None:
                 capture_count INTEGER NOT NULL DEFAULT 1,
                 is_favorite INTEGER NOT NULL DEFAULT 0,
                 note TEXT NOT NULL DEFAULT '',
+                first_seen_at TEXT,
+                listing_source TEXT NOT NULL DEFAULT '',
                 last_changed_at TEXT,
                 imported_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 UNIQUE(platform, shop_id, item_id)
             );
+
+            CREATE TABLE IF NOT EXISTS product_sales_observations (
+                product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+                observed_day TEXT NOT NULL,
+                estimated INTEGER NOT NULL,
+                first_at TEXT NOT NULL,
+                first_sold INTEGER NOT NULL,
+                last_at TEXT NOT NULL,
+                last_sold INTEGER NOT NULL,
+                PRIMARY KEY(product_id, observed_day, estimated)
+            );
+            CREATE INDEX IF NOT EXISTS idx_product_sales_observation_day
+                ON product_sales_observations(observed_day);
 
             CREATE TABLE IF NOT EXISTS reviews (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -154,11 +169,14 @@ def initialize() -> None:
             "capture_count": "INTEGER NOT NULL DEFAULT 1",
             "is_favorite": "INTEGER NOT NULL DEFAULT 0",
             "note": "TEXT NOT NULL DEFAULT ''",
+            "first_seen_at": "TEXT",
+            "listing_source": "TEXT NOT NULL DEFAULT ''",
             "last_changed_at": "TEXT",
         }
         for column, definition in migrations.items():
             if column not in existing:
                 db.execute(f"ALTER TABLE products ADD COLUMN {column} {definition}")
+        db.execute("CREATE INDEX IF NOT EXISTS idx_products_first_seen ON products(first_seen_at)")
 
 
 def normalize_existing_categories() -> None:

@@ -60,7 +60,7 @@ try {
     if ($dashboardResponse.StatusCode -ne 200 -or $dashboardResponse.Content -notlike '*/static/app.js*') {
         throw 'The updated radar page is missing.'
     }
-    foreach ($id in @('workspace-search', 'product-filter-summary', 'review-translate', 'review-translation-progress', 'review-keywords')) {
+    foreach ($id in @('workspace-search', 'discovery-description', 'product-filter-summary', 'review-translate', 'review-translation-progress', 'review-keywords')) {
         if ($dashboardResponse.Content -notlike ('*id="' + $id + '"*')) { throw "The workbench is missing $id." }
     }
     foreach ($asset in @('app.css', 'app.js', 'review_tools.js')) {
@@ -77,10 +77,20 @@ try {
 
     $fixture = @{
         source_url = 'https://shopee.com.br/api/v4/search/search_items'
-        payload = @{items = @(@{itemid = 441; shopid = 12; name = 'Caneta'; price = 3200000})}
+        page_url = 'https://shopee.com.br/search?keyword=caneta&sortBy=ctime'
+        payload = @{items = @(@{itemid = 441; shopid = 12; name = 'Caneta'; price = 3200000; historical_sold = 4})}
     } | ConvertTo-Json -Depth 5
     $capture = Invoke-RestMethod -Uri "$url/api/capture" -Method Post -ContentType 'application/json' -Body $fixture
     if ($capture.new_products -ne 1) { throw 'The installed app could not save the test product.' }
+    $repeat = $fixture | ConvertFrom-Json
+    $repeat.payload.items[0].historical_sold = 17
+    Invoke-RestMethod -Uri "$url/api/capture" -Method Post -ContentType 'application/json' -Body ($repeat | ConvertTo-Json -Depth 5) | Out-Null
+    $discovery = Invoke-RestMethod -Uri "$url/api/products?discovery=recent"
+    $growth = Invoke-RestMethod -Uri "$url/api/products?discovery=growth"
+    if ($discovery.total -ne 1 -or $discovery.items[0].listing_source -ne 'newest' -or
+        $growth.total -ne 1 -or $growth.items[0].growth_delta -ne 13) {
+        throw 'The installed app did not preserve Shopee discovery and growth observations.'
+    }
 
     $ratingFixture = @{
         source_url = 'https://shopee.com.br/api/v2/item/get_ratings?shopid=12&itemid=441'
