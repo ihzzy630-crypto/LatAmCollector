@@ -1,9 +1,9 @@
 $ErrorActionPreference = "Stop"
 
-# Construct Chinese names from Unicode code points so this source file
+# Construct the Chinese folder name from Unicode code points so this source file
 # remains plain ASCII and works in Windows PowerShell 5.1.
 $WorkFolder = "gpt" + [char]0x4E13 + [char]0x7528 + [char]0x6587 + [char]0x4EF6
-$ProductName = -join @([char]0x9009, [char]0x54C1, [char]0x96F7, [char]0x8FBE)
+$ProductName = "Leida"
 $InstallRoot = Join-Path ("D:\" + $WorkFolder) "LatAmCollector"
 $RepoZip = "https://github.com/ihzzy630-crypto/LatAmCollector/archive/refs/heads/main.zip"
 $TempRoot = Join-Path $env:TEMP ("LatAmCollector-Setup-" + $PID)

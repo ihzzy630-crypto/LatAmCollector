@@ -1,7 +1,7 @@
 ﻿#ifndef AppVersion
   #define AppVersion "0.10.3"
 #endif
-#define ProductName "选品雷达"
+#define ProductName "Leida"
 
 [Setup]
 AppId={{14E201DE-F964-49EF-9FB8-C577FEC647F0}
@@ -34,7 +34,7 @@ UninstallDisplayIcon={app}\LatAmCollector.exe
 UninstallDisplayName={#ProductName}
 SourceDir=..
 OutputDir=dist
-OutputBaseFilename=Radar
+OutputBaseFilename=Leida
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
@@ -63,12 +63,12 @@ ButtonBrowse=浏览...
 ButtonWizardBrowse=浏览...
 ButtonNewFolder=新建文件夹
 WizardSelectDir=安装位置
-SelectDirDesc=选择选品雷达的安装目录。
+SelectDirDesc=选择 [name] 的安装目录。
 SelectDirLabel3=程序将安装到以下目录。
 SelectDirBrowseLabel=确认目录后点击「安装」。
 DiskSpaceMBLabel=至少需要 [mb] MB 可用空间。
 WizardInstalling=正在安装
-InstallingLabel=正在安装选品雷达，请稍候。
+InstallingLabel=正在安装 [name]，请稍候。
 StatusClosingApplications=正在关闭旧版程序...
 StatusExtractFiles=正在解压文件...
 StatusCreateIcons=正在创建快捷方式...

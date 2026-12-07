@@ -8,7 +8,7 @@ if not exist ".venv\Scripts\python.exe" (
     exit /b 1
 )
 
-echo 正在启动选品雷达...
+echo 正在启动 Leida...
 echo 关闭本窗口将停止平台。
 ".venv\Scripts\python.exe" launcher.py
 if errorlevel 1 (

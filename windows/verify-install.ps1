@@ -5,8 +5,8 @@
 
 $ErrorActionPreference = 'Stop'
 $setup = (Resolve-Path -LiteralPath $SetupFile).Path
-$productName = '选品雷达'
-$helperName = '雷达助手'
+$productName = 'Leida'
+$helperName = 'Leida 助手'
 $installDir = Join-Path $env:RUNNER_TEMP "$productName 测试"
 $exe = Join-Path $installDir 'LatAmCollector.exe'
 $pidFile = Join-Path $installDir 'data\server.pid'
