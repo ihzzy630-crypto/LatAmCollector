@@ -168,11 +168,11 @@ try {
         $renewed = Wait-For-Service
         $installedManifest = Get-Content -LiteralPath (Join-Path $installDir 'chrome_extension\manifest.json') -Raw | ConvertFrom-Json
         $inventory = Invoke-RestMethod -Uri "$url/api/products?discovery=all"
-        $stats = Invoke-RestMethod -Uri "$url/api/stats"
+        $previousReviews = Invoke-RestMethod -Uri "$url/api/reviews?product_id=1&all_years=true"
         if ($renewed.version -ne $expectedManifest.version -or $renewed.database -ne $database -or
             $installedManifest.version -ne $expectedManifest.version -or
             $inventory.total -ne 1 -or $inventory.items[0].note -ne 'Keep on upgrade' -or
-            !$inventory.items[0].is_favorite -or $stats.reviews -ne 1) {
+            !$inventory.items[0].is_favorite -or $previousReviews.total -ne 1) {
             throw 'The upgrade failed to keep the previous install directory, products, notes, favorites, or reviews.'
         }
         Write-Host 'Verified the v0.10.1 upgrade in its original Unicode path, including products, reviews, notes and autostart.'
