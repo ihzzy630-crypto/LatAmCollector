@@ -58,33 +58,32 @@ jobs:
       - name: Verify clean installation, reinstallation and upgrade
         shell: powershell
         run: |
-          $setups = @(Get-ChildItem dist/LatAmCollector-Setup-*-x64.exe)
-          if ($setups.Count -ne 1) { throw 'Expected one Windows installer.' }
-          $previous = Join-Path $env:RUNNER_TEMP 'LatAmCollector-Setup-0.10.1-x64.exe'
-          $source = 'https://github.com/ihzzy630-crypto/LatAmCollector/releases/download/windows-v0.10.1/LatAmCollector-Setup-0.10.1-x64.exe'
+          $setup = (Resolve-Path dist/Radar.exe).Path
+          $previous = Join-Path $env:RUNNER_TEMP 'LatAmCollector-Setup-0.10.2-x64.exe'
+          $source = 'https://github.com/ihzzy630-crypto/LatAmCollector/releases/download/windows-v0.10.2-preview/LatAmCollector-Setup-0.10.2-x64.exe'
           & curl.exe --fail --location --retry 2 --silent --show-error --output $previous $source
           if ($LASTEXITCODE -ne 0 -or
-              (Get-FileHash -LiteralPath $previous -Algorithm SHA256).Hash -ne '2703216e3fe442210554701dce8616984d3b2f96819f6465b26906fe6686cef6') {
+              (Get-FileHash -LiteralPath $previous -Algorithm SHA256).Hash -ne '4c0dc611cdfac191e9590f28afe249336367e09746c2c188b112d8d9beede1ff') {
             throw 'The previous Windows installer failed download or SHA-256 verification.'
           }
-          & .\windows\verify-install.ps1 -SetupFile $setups[0].FullName -PreviousSetupFile $previous
+          & .\windows\verify-install.ps1 -SetupFile $setup -PreviousSetupFile $previous
 
       - name: Attest the verified Windows installer
         uses: actions/attest-build-provenance@v3
         with:
-          subject-path: dist/LatAmCollector-Setup-*-x64.exe
+          subject-path: dist/Radar.exe
 
       - name: Upload Windows installer
         uses: actions/upload-artifact@v4
         with:
-          name: LatAmCollector-Windows-Setup
-          path: dist/LatAmCollector-Setup-*-x64.exe
+          name: Radar-Setup
+          path: dist/Radar.exe
           if-no-files-found: error
 
       - name: Upload standalone executable
         uses: actions/upload-artifact@v4
         with:
-          name: LatAmCollector-Windows
+          name: Radar-Program
           path: dist/LatAmCollector.exe
           if-no-files-found: error
 
@@ -100,32 +99,26 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          name: LatAmCollector-Windows-Setup
+          name: Radar-Setup
           path: dist
       - name: Publish verified installer
         env:
           GH_TOKEN: ${{ github.token }}
           PREVIEW: ${{ inputs.preview }}
         run: |
-          shopt -s nullglob
-          setups=(dist/LatAmCollector-Setup-*-x64.exe)
-          if [[ ${#setups[@]} -ne 1 ]]; then
-            echo 'Expected one verified Windows installer.' >&2
-            exit 1
-          fi
-          version=${setups[0]#dist/LatAmCollector-Setup-}
-          version=${version%-x64.exe}
-          helper="dist/LatAmCollector-Chrome-v$version.zip"
+          test -f dist/Radar.exe
+          version="$(jq -er .version chrome_extension/manifest.json)"
+          helper="dist/Radar-Chrome.zip"
           zip -q -X -r "$helper" chrome_extension
           unzip -tq "$helper"
-          (cd dist && sha256sum "LatAmCollector-Setup-$version-x64.exe" "LatAmCollector-Chrome-v$version.zip") > dist/SHA256SUMS.txt
+          (cd dist && sha256sum Radar.exe Radar-Chrome.zip) > dist/SHA256SUMS.txt
           release_tag="windows-v$version"
-          release_title="LatAmCollector Windows v$version"
+          release_title="选品雷达 v$version"
           notes=windows/Windows-Guide.txt
           options=()
           if [[ "$PREVIEW" == true ]]; then
             release_tag="$release_tag-preview"
-            release_title="$release_title Deployment Preview"
+            release_title="$release_title 测试版"
             options+=(--prerelease)
             notes="$(mktemp)"
             (
@@ -133,6 +126,6 @@ jobs:
               cat windows/Windows-Guide.txt
             ) > "$notes"
           fi
-          gh release create "$release_tag" "${setups[0]}" "$helper" dist/SHA256SUMS.txt "${options[@]}" \
+          gh release create "$release_tag" "dist/Radar.exe#选品雷达安装包" "$helper#雷达助手" dist/SHA256SUMS.txt "${options[@]}" \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "$release_title" --notes-file "$notes"

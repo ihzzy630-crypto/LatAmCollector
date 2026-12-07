@@ -24,7 +24,7 @@ def service_ready() -> bool:
 
 def show_error(message: str) -> None:
     try:
-        ctypes.windll.user32.MessageBoxW(0, message, "LatAmCollector", 0x10)
+        ctypes.windll.user32.MessageBoxW(0, message, "选品雷达", 0x10)
     except Exception:
         pass
 

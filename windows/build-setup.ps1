@@ -6,10 +6,10 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $project = Split-Path -Parent $PSScriptRoot
-$manifest = Get-Content -LiteralPath (Join-Path $project 'chrome_extension\manifest.json') -Raw | ConvertFrom-Json
+$manifest = Get-Content -LiteralPath (Join-Path $project 'chrome_extension\manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 $application = Join-Path $project 'dist\LatAmCollector.exe'
 $source = Join-Path $PSScriptRoot 'LatAmCollector.iss'
-$setup = Join-Path $project "dist\LatAmCollector-Setup-$($manifest.version)-x64.exe"
+$setup = Join-Path $project 'dist\Radar.exe'
 
 if (!(Test-Path -LiteralPath $CompilerPath -PathType Leaf)) { throw 'Inno Setup 6 compiler was not found.' }
 if (!(Test-Path -LiteralPath $application -PathType Leaf)) { throw 'Build dist\LatAmCollector.exe before compiling the setup.' }

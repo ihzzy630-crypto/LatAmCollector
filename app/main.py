@@ -35,7 +35,7 @@ from .review_capture import reconcile_review_identity, review_target
 PLATFORM_HOST = "127.0.0.1"
 PLATFORM_PORT = 8765
 PLATFORM_URL = f"http://{PLATFORM_HOST}:{PLATFORM_PORT}"
-APP_VERSION = "0.10.2"
+APP_VERSION = "0.10.3"
 
 
 def resource_path(relative: str) -> Path:
@@ -91,7 +91,7 @@ def backfill_shopee_images() -> int:
     return updated
 
 
-app = FastAPI(title="LatAm Collector", docs_url=None, redoc_url=None)
+app = FastAPI(title="选品雷达", docs_url=None, redoc_url=None)
 app.mount("/static", StaticFiles(directory=resource_path("static")), name="static")
 
 
@@ -978,7 +978,7 @@ def use_running_platform(open_browser: bool) -> None:
         if not isinstance(details, dict) or not isinstance(details.get("database"), str) or not details.get("connectors"):
             break
         if Path(details["database"]).resolve() != DB_PATH.resolve():
-            raise RuntimeError("另一套 LatAmCollector 正在运行。请关闭该服务，或使用它的安装目录。")
+            raise RuntimeError("另一套选品雷达正在运行。请关闭该服务，或使用它的安装目录。")
         if open_browser:
             webbrowser.open(PLATFORM_URL)
         return

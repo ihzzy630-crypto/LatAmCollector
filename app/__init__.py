@@ -1,2 +1,2 @@
-"""LatAm Collector local application."""
+"""选品雷达本地平台。"""
 

@@ -262,7 +262,7 @@ async function verifyLocal(signal) {
     if (response.ok) return;
   } catch (_) {}
   signal.throwIfAborted();
-  throw new core.QueuePause("本地平台未连接。请打开 LatAmCollector 桌面快捷方式后继续。");
+  throw new core.QueuePause("本地平台未连接。请打开桌面的「选品雷达」后继续。");
 }
 
 function runIO(signal) {
@@ -486,7 +486,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
 
 (async () => {
   if (currentMode) {
-    document.title = "Shopee 当前列表 · LatAm Collector";
+    document.title = "Shopee 当前列表 · 选品雷达";
     setText("page-title", "Shopee 当前列表");
     setText("page-description", "从原标签页的当前页继续翻页，直到 Shopee 的可用分页末尾。");
     for (const id of ["listing-views", "sources", "options", "clear-done", "requeue-done", "operations"]) el(id).hidden = true;

@@ -35,7 +35,7 @@ def main() -> int:
     except Exception as error:
         if "--no-browser" not in sys.argv:
             message = f"{error}\n\n运行日志\n{log_file}"
-            ctypes.windll.user32.MessageBoxW(None, message, "LatAmCollector", 0x10)
+            ctypes.windll.user32.MessageBoxW(None, message, "选品雷达", 0x10)
         return 1
     return 0
 

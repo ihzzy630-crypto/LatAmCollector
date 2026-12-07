@@ -1,8 +1,9 @@
 $ErrorActionPreference = "Stop"
 
-# Construct the Chinese folder name from Unicode code points so this source file
+# Construct Chinese names from Unicode code points so this source file
 # remains plain ASCII and works in Windows PowerShell 5.1.
 $WorkFolder = "gpt" + [char]0x4E13 + [char]0x7528 + [char]0x6587 + [char]0x4EF6
+$ProductName = -join @([char]0x9009, [char]0x54C1, [char]0x96F7, [char]0x8FBE)
 $InstallRoot = Join-Path ("D:\" + $WorkFolder) "LatAmCollector"
 $RepoZip = "https://github.com/ihzzy630-crypto/LatAmCollector/archive/refs/heads/main.zip"
 $TempRoot = Join-Path $env:TEMP ("LatAmCollector-Setup-" + $PID)
@@ -58,7 +59,7 @@ function Stop-ExistingLatAmCollector {
 }
 
 try {
-    Write-Host "LatAmCollector Windows environment installer" -ForegroundColor Green
+    Write-Host "$ProductName Windows installer" -ForegroundColor Green
     Write-Host ("Install directory: " + $InstallRoot)
 
     if (-not (Test-Python312)) {
@@ -121,29 +122,42 @@ try {
     $OpenPlatform = Join-Path $InstallRoot "open_platform.py"
     $Launcher = Join-Path $InstallRoot "launcher.py"
     $Desktop = [Environment]::GetFolderPath("Desktop")
-    $ShortcutPath = Join-Path $Desktop "LatAmCollector.lnk"
+    $ShortcutPath = Join-Path $Desktop "$ProductName.lnk"
     $Shell = New-Object -ComObject WScript.Shell
     $Shortcut = $Shell.CreateShortcut($ShortcutPath)
     $Shortcut.TargetPath = $VenvPythonw
     $Shortcut.Arguments = '"' + $OpenPlatform + '"'
     $Shortcut.WorkingDirectory = $InstallRoot
     $Shortcut.IconLocation = "$env:SystemRoot\System32\SHELL32.dll,220"
-    $Shortcut.Description = "Start the LatAmCollector local platform"
+    $Shortcut.Description = $ProductName
     $Shortcut.Save()
 
     Write-Step "Enabling silent startup when Windows signs in"
     $StartupFolder = [Environment]::GetFolderPath("Startup")
-    $AutoStartPath = Join-Path $StartupFolder "LatAmCollector-AutoStart.lnk"
+    $AutoStartPath = Join-Path $StartupFolder "$ProductName.lnk"
     $AutoStart = $Shell.CreateShortcut($AutoStartPath)
     $AutoStart.TargetPath = $VenvPythonw
     $AutoStart.Arguments = '"' + $Launcher + '" --no-browser'
     $AutoStart.WorkingDirectory = $InstallRoot
     $AutoStart.IconLocation = "$env:SystemRoot\System32\SHELL32.dll,220"
-    $AutoStart.Description = "Start LatAmCollector silently when Windows signs in"
+    $AutoStart.Description = $ProductName
     $AutoStart.Save()
 
+    $LegacyLinks = @(
+        @{ Path = (Join-Path $Desktop "LatAmCollector.lnk"); Script = $OpenPlatform },
+        @{ Path = (Join-Path $StartupFolder "LatAmCollector-AutoStart.lnk"); Script = $Launcher }
+    )
+    foreach ($LegacyLink in $LegacyLinks) {
+        if (!(Test-Path -LiteralPath $LegacyLink.Path -PathType Leaf)) { continue }
+        $PreviousShortcut = $Shell.CreateShortcut($LegacyLink.Path)
+        if ($PreviousShortcut.TargetPath -eq $VenvPythonw -and
+            $PreviousShortcut.Arguments.IndexOf(('"' + $LegacyLink.Script + '"'), [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+            Remove-Item -LiteralPath $LegacyLink.Path -ErrorAction SilentlyContinue
+        }
+    }
+
     Write-Step "Installation completed"
-    Write-Host "A one-click LatAmCollector shortcut was created on the desktop." -ForegroundColor Green
+    Write-Host "A $ProductName shortcut was created on the desktop." -ForegroundColor Green
     Write-Host "Silent startup at Windows sign-in is enabled." -ForegroundColor Green
     Write-Host "Platform URL: http://127.0.0.1:8765"
     Write-Host ("Data directory: " + (Join-Path $InstallRoot "data"))

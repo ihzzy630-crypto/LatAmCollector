@@ -1,18 +1,23 @@
-#ifndef AppVersion
-  #define AppVersion "0.10.2"
+﻿#ifndef AppVersion
+  #define AppVersion "0.10.3"
 #endif
+#define ProductName "选品雷达"
 
 [Setup]
 AppId={{14E201DE-F964-49EF-9FB8-C577FEC647F0}
-AppName=LatAmCollector
+AppName={#ProductName}
 AppVersion={#AppVersion}
-AppPublisher=LatAmCollector
+AppVerName={#ProductName} {#AppVersion}
+AppPublisher={#ProductName}
 AppPublisherURL=https://github.com/ihzzy630-crypto/LatAmCollector
 AppSupportURL=https://github.com/ihzzy630-crypto/LatAmCollector/issues
 AppUpdatesURL=https://github.com/ihzzy630-crypto/LatAmCollector/releases
 VersionInfoVersion={#AppVersion}
+VersionInfoDescription={#ProductName}安装程序
+VersionInfoProductName={#ProductName}
 DefaultDirName={code:DefaultInstallDir}
-DefaultGroupName=LatAmCollector
+DefaultGroupName={#ProductName}
+UsePreviousGroup=no
 DisableWelcomePage=yes
 DisableProgramGroupPage=yes
 DisableDirPage=no
@@ -26,9 +31,10 @@ ArchitecturesInstallIn64BitMode=x64os
 CloseApplications=yes
 RestartApplications=no
 UninstallDisplayIcon={app}\LatAmCollector.exe
+UninstallDisplayName={#ProductName}
 SourceDir=..
 OutputDir=dist
-OutputBaseFilename=LatAmCollector-Setup-{#AppVersion}-x64
+OutputBaseFilename=Radar
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
@@ -38,8 +44,41 @@ SignTool=latam-authenticode
 SignedUninstaller=yes
 #endif
 
+[Messages]
+SetupAppTitle=安装
+SetupWindowTitle=%1 安装程序
+UninstallAppTitle=卸载
+UninstallAppFullTitle=%1 卸载程序
+ExitSetupTitle=取消安装
+ExitSetupMessage=安装尚未完成。确定退出吗？
+ButtonBack=上一步
+ButtonNext=下一步
+ButtonInstall=安装
+ButtonOK=确定
+ButtonCancel=取消
+ButtonYes=是
+ButtonNo=否
+ButtonFinish=完成
+ButtonBrowse=浏览...
+ButtonWizardBrowse=浏览...
+ButtonNewFolder=新建文件夹
+WizardSelectDir=安装位置
+SelectDirDesc=选择选品雷达的安装目录。
+SelectDirLabel3=程序将安装到以下目录。
+SelectDirBrowseLabel=确认目录后点击「安装」。
+DiskSpaceMBLabel=至少需要 [mb] MB 可用空间。
+WizardInstalling=正在安装
+InstallingLabel=正在安装选品雷达，请稍候。
+StatusClosingApplications=正在关闭旧版程序...
+StatusExtractFiles=正在解压文件...
+StatusCreateIcons=正在创建快捷方式...
+StatusRunProgram=即将完成安装...
+
+[CustomMessages]
+StartOnLogin=登录 Windows 时自动启动
+
 [Tasks]
-Name: "autostart"; Description: "Start the local service when I sign in to Windows"; Flags: unchecked
+Name: "autostart"; Description: "{cm:StartOnLogin}"; Flags: unchecked
 
 [Files]
 Source: "dist\LatAmCollector.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -49,11 +88,11 @@ Source: "windows\Windows-Guide.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{userdesktop}\LatAmCollector"; Filename: "{app}\LatAmCollector.exe"; WorkingDir: "{app}"
-Name: "{group}\LatAmCollector"; Filename: "{app}\LatAmCollector.exe"; WorkingDir: "{app}"
-Name: "{group}\Chrome Helper Folder"; Filename: "{win}\explorer.exe"; Parameters: """{app}\chrome_extension"""
-Name: "{group}\Windows Guide"; Filename: "{app}\Windows-Guide.txt"
-Name: "{userstartup}\LatAmCollector-AutoStart"; Filename: "{app}\LatAmCollector.exe"; Parameters: "--no-browser"; WorkingDir: "{app}"; Tasks: autostart
+Name: "{userdesktop}\{#ProductName}"; Filename: "{app}\LatAmCollector.exe"; WorkingDir: "{app}"
+Name: "{group}\{#ProductName}"; Filename: "{app}\LatAmCollector.exe"; WorkingDir: "{app}"
+Name: "{group}\助手目录"; Filename: "{win}\explorer.exe"; Parameters: """{app}\chrome_extension"""
+Name: "{group}\使用说明"; Filename: "{app}\Windows-Guide.txt"
+Name: "{userstartup}\{#ProductName}"; Filename: "{app}\LatAmCollector.exe"; Parameters: "--no-browser"; WorkingDir: "{app}"; Tasks: autostart
 
 [Run]
 Filename: "{app}\LatAmCollector.exe"; WorkingDir: "{app}"; Flags: nowait skipifsilent
@@ -62,15 +101,47 @@ Filename: "{app}\LatAmCollector.exe"; WorkingDir: "{app}"; Flags: nowait skipifs
 var
   AutoStartChoice: TNewCheckBox;
 
+function IsAppShortcut(const LinkPath, TargetPath, ArgumentPath: String): Boolean;
+var
+  Shell, Shortcut: Variant;
+  ActualTarget, Arguments: String;
+begin
+  Result := False;
+  if not FileExists(LinkPath) then
+    Exit;
+  try
+    Shell := CreateOleObject('WScript.Shell');
+    Shortcut := Shell.CreateShortcut(LinkPath);
+    ActualTarget := Shortcut.TargetPath;
+    Arguments := Shortcut.Arguments;
+    Result := (CompareText(ActualTarget, TargetPath) = 0) and
+      ((ArgumentPath = '') or (Pos(Uppercase('"' + ArgumentPath + '"'), Uppercase(Arguments)) > 0));
+  except
+    Log('Unable to inspect shortcut ' + LinkPath);
+  end;
+end;
+
+procedure RemoveAppShortcut(const LinkPath, TargetPath, ArgumentPath: String);
+begin
+  if IsAppShortcut(LinkPath, TargetPath, ArgumentPath) then
+    if not DeleteFile(LinkPath) then
+      Log('Unable to remove old shortcut ' + LinkPath);
+end;
+
 procedure InitializeWizard;
+var
+  PreviousStartup, InstallDir: String;
 begin
   AutoStartChoice := TNewCheckBox.Create(WizardForm);
   AutoStartChoice.Parent := WizardForm.DirEdit.Parent;
   AutoStartChoice.Left := WizardForm.DirEdit.Left;
   AutoStartChoice.Top := WizardForm.DirEdit.Top + WizardForm.DirEdit.Height + ScaleY(14);
   AutoStartChoice.Width := WizardForm.DirEdit.Width;
-  AutoStartChoice.Caption := 'Start LatAmCollector when I sign in to Windows';
-  AutoStartChoice.Checked := WizardIsTaskSelected('autostart');
+  AutoStartChoice.Caption := CustomMessage('StartOnLogin');
+  InstallDir := WizardDirValue();
+  PreviousStartup := ExpandConstant('{userstartup}\LatAmCollector-AutoStart.lnk');
+  AutoStartChoice.Checked := WizardIsTaskSelected('autostart') or
+    IsAppShortcut(PreviousStartup, InstallDir + '\.venv\Scripts\pythonw.exe', InstallDir + '\launcher.py');
 end;
 
 function ShouldSkipPage(PageID: Integer): Boolean;
@@ -96,14 +167,44 @@ begin
   Result := True;
 end;
 
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  OldDesktop, OldStartup, OldGroup, Executable, Python: String;
+begin
+  if CurStep <> ssPostInstall then
+    Exit;
+  OldDesktop := ExpandConstant('{userdesktop}\LatAmCollector.lnk');
+  OldStartup := ExpandConstant('{userstartup}\LatAmCollector-AutoStart.lnk');
+  OldGroup := ExpandConstant('{userprograms}\LatAmCollector');
+  Executable := ExpandConstant('{app}\LatAmCollector.exe');
+  Python := ExpandConstant('{app}\.venv\Scripts\pythonw.exe');
+  RemoveAppShortcut(OldDesktop, Executable, '');
+  RemoveAppShortcut(OldStartup, Executable, '');
+  RemoveAppShortcut(OldDesktop, Python, ExpandConstant('{app}\open_platform.py'));
+  RemoveAppShortcut(OldStartup, Python, ExpandConstant('{app}\launcher.py'));
+  RemoveAppShortcut(OldGroup + '\LatAmCollector.lnk', Executable, '');
+  RemoveAppShortcut(OldGroup + '\Chrome Helper Folder.lnk', ExpandConstant('{win}\explorer.exe'),
+    ExpandConstant('{app}\chrome_extension'));
+  RemoveAppShortcut(OldGroup + '\Windows Guide.lnk', ExpandConstant('{app}\Windows-Guide.txt'), '');
+  RemoveDir(OldGroup);
+end;
+
+function HasPreviousInstall(const Directory: String): Boolean;
+begin
+  Result := FileExists(Directory + '\data\latam_collector.db') or
+    FileExists(Directory + '\launcher.py') or FileExists(Directory + '\LatAmCollector.exe');
+end;
+
 function DefaultInstallDir(Param: String): String;
 var
-  LegacyDir: String;
+  LegacyDir, LegacyLocalDir: String;
 begin
   LegacyDir := 'D:\gpt' + #$4E13 + #$7528 + #$6587 + #$4EF6 + '\LatAmCollector';
-  if FileExists(LegacyDir + '\data\latam_collector.db') or
-     FileExists(LegacyDir + '\launcher.py') or FileExists(LegacyDir + '\LatAmCollector.exe') then
+  LegacyLocalDir := ExpandConstant('{localappdata}\Programs\LatAmCollector');
+  if HasPreviousInstall(LegacyDir) then
     Result := LegacyDir
+  else if HasPreviousInstall(LegacyLocalDir) then
+    Result := LegacyLocalDir
   else
-    Result := ExpandConstant('{localappdata}\Programs\LatAmCollector');
+    Result := ExpandConstant('{localappdata}\Programs\{#ProductName}');
 end;

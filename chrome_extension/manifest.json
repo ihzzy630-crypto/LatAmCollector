@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "LatAmCollector Brazil Helper",
-  "version": "0.10.2",
-  "description": "Capture public Shopee and SHEIN Brazil product lists, sales and reviews into the local LatAmCollector platform.",
+  "name": "雷达助手",
+  "version": "0.10.3",
+  "description": "将 Shopee 和 SHEIN 巴西站的公开商品及评论保存到本地选品雷达。",
   "permissions": ["storage", "tabs"],
   "host_permissions": [
     "https://shopee.com.br/*",
@@ -15,7 +15,7 @@
     "service_worker": "background.js"
   },
   "action": {
-    "default_title": "LatAmCollector",
+    "default_title": "雷达助手",
     "default_popup": "popup.html"
   },
   "content_scripts": [

@@ -61,8 +61,8 @@ h2 { font-size: 16px; line-height: 1.4; }
   white-space: nowrap;
 }
 .brand-mark {
-  position: relative;
-  display: inline-block;
+  display: grid;
+  place-items: center;
   width: 36px;
   height: 36px;
   flex-shrink: 0;
@@ -70,15 +70,10 @@ h2 { font-size: 16px; line-height: 1.4; }
   border-radius: 10px;
   background: linear-gradient(135deg, #9a8cf4, #6555d7);
   box-shadow: 0 4px 15px #05091d58;
+  color: #fff;
+  font-size: 18px;
+  font-weight: 700;
 }
-.brand-mark::before, .brand-mark::after {
-  content: "";
-  position: absolute;
-  background: #fff;
-  border-radius: 2px;
-}
-.brand-mark::before { width: 5px; height: 17px; top: 8px; left: 10px; transform: skewY(-17deg); }
-.brand-mark::after { width: 13px; height: 5px; bottom: 9px; left: 12px; transform: skewY(-17deg); }
 .brand strong { display: block; font-size: 16px; letter-spacing: -.5px; }
 .brand small { display: block; color: #adb6d4; font-size: 11px; margin-top: 4px; }
 .navigation { display: grid; gap: 22px; }

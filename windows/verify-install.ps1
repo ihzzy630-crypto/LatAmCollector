@@ -1,17 +1,24 @@
-param(
+﻿param(
     [Parameter(Mandatory)][string]$SetupFile,
     [string]$PreviousSetupFile
 )
 
 $ErrorActionPreference = 'Stop'
 $setup = (Resolve-Path -LiteralPath $SetupFile).Path
-$installDir = Join-Path $env:RUNNER_TEMP ('LatAm Collector ' + [char]0x6D4B)
+$productName = '选品雷达'
+$helperName = '雷达助手'
+$installDir = Join-Path $env:RUNNER_TEMP "$productName 测试"
 $exe = Join-Path $installDir 'LatAmCollector.exe'
 $pidFile = Join-Path $installDir 'data\server.pid'
 $database = Join-Path $installDir 'data\latam_collector.db'
 $url = 'http://127.0.0.1:8765'
-$desktopShortcut = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'LatAmCollector.lnk'
-$startupShortcut = Join-Path ([Environment]::GetFolderPath('Startup')) 'LatAmCollector-AutoStart.lnk'
+$desktop = [Environment]::GetFolderPath('DesktopDirectory')
+$startup = [Environment]::GetFolderPath('Startup')
+$desktopShortcut = Join-Path $desktop "$productName.lnk"
+$startupShortcut = Join-Path $startup "$productName.lnk"
+$oldDesktopShortcut = Join-Path $desktop 'LatAmCollector.lnk'
+$oldStartupShortcut = Join-Path $startup 'LatAmCollector-AutoStart.lnk'
+$uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{14E201DE-F964-49EF-9FB8-C577FEC647F0}_is1'
 $setupLog = Join-Path $env:RUNNER_TEMP 'latam-setup-test.log'
 $service = $null
 $verified = $false
@@ -44,17 +51,28 @@ function Stop-TestService($process) {
 }
 
 try {
+    $shell = New-Object -ComObject WScript.Shell
+    $unrelated = $shell.CreateShortcut($oldDesktopShortcut)
+    $unrelated.TargetPath = Join-Path $env:SystemRoot 'System32\notepad.exe'
+    $unrelated.Save()
     Install-Setup
+    if (!(Test-Path -LiteralPath $oldDesktopShortcut -PathType Leaf)) {
+        throw 'Setup removed a user shortcut that did not belong to the installed application.'
+    }
+    Remove-Item -LiteralPath $oldDesktopShortcut
     if (Test-Path -LiteralPath $database) { throw 'The distribution must not contain a product library.' }
-    $expectedManifest = Get-Content "$PSScriptRoot\..\chrome_extension\manifest.json" -Raw | ConvertFrom-Json
-    $manifest = Get-Content "$installDir\chrome_extension\manifest.json" -Raw | ConvertFrom-Json
-    if ($manifest.version -ne $expectedManifest.version -or
+    $expectedManifest = Get-Content "$PSScriptRoot\..\chrome_extension\manifest.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+    $manifest = Get-Content "$installDir\chrome_extension\manifest.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($manifest.version -ne $expectedManifest.version -or $manifest.name -ne $helperName -or
         -not (Test-Path "$installDir\chrome_extension\queue.html") -or
         -not (Test-Path "$installDir\chrome_extension\popup.css")) {
         throw 'The installer did not place the Chrome helper files.'
     }
     foreach ($shortcut in @($desktopShortcut, $startupShortcut)) {
         if (-not (Test-Path -LiteralPath $shortcut)) { throw "Missing shortcut at $shortcut" }
+    }
+    if ((Get-ItemProperty -LiteralPath $uninstallKey).DisplayName -ne $productName) {
+        throw 'Windows still displays the old application name.'
     }
 
     $service = Start-Process -FilePath $desktopShortcut -PassThru
@@ -64,6 +82,10 @@ try {
     $dashboardResponse = Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 5
     if ($dashboardResponse.StatusCode -ne 200 -or $dashboardResponse.Content -notlike '*/static/app.js*') {
         throw 'The updated radar page is missing.'
+    }
+    $dashboardHtml = [Text.Encoding]::UTF8.GetString($dashboardResponse.RawContentStream.ToArray())
+    if (!$dashboardHtml.Contains("<title>$productName</title>") -or !$dashboardHtml.Contains("<strong>$productName</strong>")) {
+        throw 'The dashboard did not display the new name.'
     }
     foreach ($id in @('workspace-search', 'discovery-description', 'collection-status', 'product-filter-summary', 'review-translate', 'review-translation-progress', 'review-keywords')) {
         if ($dashboardResponse.Content -notlike ('*id="' + $id + '"*')) { throw "The workbench is missing $id." }
@@ -146,14 +168,15 @@ try {
         throw 'The uninstaller did not remove the app and preserve the product library.'
     }
     if ($PreviousSetupFile) {
-        $installDir = Join-Path $env:RUNNER_TEMP ('LatAm Previous ' + [char]0x6D4B)
+        $installDir = Join-Path $env:RUNNER_TEMP '旧版商品库 测试'
         $exe = Join-Path $installDir 'LatAmCollector.exe'
         $pidFile = Join-Path $installDir 'data\server.pid'
         $database = Join-Path $installDir 'data\latam_collector.db'
         Install-Setup -File (Resolve-Path -LiteralPath $PreviousSetupFile).Path
         $service = Start-Process -FilePath $exe -WorkingDirectory $installDir -ArgumentList '--no-browser' -PassThru
         $previous = Wait-For-Service
-        if ($previous.version -ne '0.10.1' -or $previous.database -ne $database) {
+        if ($previous.version -ne '0.10.2' -or $previous.database -ne $database -or
+            !(Test-Path -LiteralPath $oldDesktopShortcut) -or !(Test-Path -LiteralPath $oldStartupShortcut)) {
             throw 'The previous release did not start in its expected installation directory.'
         }
         Invoke-RestMethod -Uri "$url/api/capture" -Method Post -ContentType 'application/json' -Body $fixture | Out-Null
@@ -164,18 +187,24 @@ try {
 
         # Exercise registration and folder selection without passing /DIR or /TASKS.
         Install-Setup -ReusePreviousDirectory
+        foreach ($shortcut in @($oldDesktopShortcut, $oldStartupShortcut)) {
+            if (Test-Path -LiteralPath $shortcut) { throw "The legacy shortcut was not replaced $shortcut" }
+        }
+        if (!(Test-Path -LiteralPath $desktopShortcut) -or !(Test-Path -LiteralPath $startupShortcut)) {
+            throw 'The renamed desktop or startup shortcut did not migrate.'
+        }
         $service = Start-Process -FilePath $startupShortcut -PassThru
         $renewed = Wait-For-Service
-        $installedManifest = Get-Content -LiteralPath (Join-Path $installDir 'chrome_extension\manifest.json') -Raw | ConvertFrom-Json
+        $installedManifest = Get-Content -LiteralPath (Join-Path $installDir 'chrome_extension\manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
         $inventory = Invoke-RestMethod -Uri "$url/api/products?discovery=all"
         $previousReviews = Invoke-RestMethod -Uri "$url/api/reviews?product_id=1&all_years=true"
         if ($renewed.version -ne $expectedManifest.version -or $renewed.database -ne $database -or
-            $installedManifest.version -ne $expectedManifest.version -or
+            $installedManifest.version -ne $expectedManifest.version -or $installedManifest.name -ne $helperName -or
             $inventory.total -ne 1 -or $inventory.items[0].note -ne 'Keep on upgrade' -or
             !$inventory.items[0].is_favorite -or $previousReviews.total -ne 1) {
             throw 'The upgrade failed to keep the previous install directory, products, notes, favorites, or reviews.'
         }
-        Write-Host 'Verified the v0.10.1 upgrade in its original Unicode path, including products, reviews, notes and autostart.'
+        Write-Host 'Verified the renamed shortcuts and v0.10.2 catalog in its original Unicode path.'
     }
     $verified = $true
     Write-Host 'Verified Windows installation, shortcuts, Chrome files, review capture, keyword filtering, offline translation, reinstall and uninstall.'

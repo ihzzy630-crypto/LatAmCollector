@@ -15,7 +15,7 @@ const titles = {
 const subtitles = {
   products: "Shopee 与 SHEIN 商品库",
   reviews: "本地已入库评论",
-  sources: "巴西站 Chrome 采集助手"
+  sources: "巴西站雷达助手"
 };
 const categorySource = { platform: "平台品类", title: "按商品标题分类", legacy: "历史品类", manual: "手动分类", unknown: "待整理" };
 const listingSources = { category: "分类采集", search: "关键词搜索", newest: "最新上架排序" };
@@ -848,7 +848,7 @@ function renderRoute({ focus = false } = {}) {
   const title = byId("page-title");
   title.textContent = titles[currentPage];
   byId("workspace-current").textContent = titles[currentPage];
-  document.title = titles[currentPage] + " · LatAm Collector";
+  document.title = currentPage === "products" ? "选品雷达" : titles[currentPage] + " · 选品雷达";
   byId("refresh-page").hidden = !pageLoaders[currentPage];
   updateSubtitle();
   if (currentPage !== "reviews") reviewTools.show(null);
