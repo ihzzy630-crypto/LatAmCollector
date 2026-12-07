@@ -19,10 +19,37 @@ public static class Fixture {
 
 function Install-FixtureThroughWizard([string]$setup) {
     Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+    Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public static class FixtureWindow {
+    private delegate bool Enumerator(IntPtr handle, IntPtr data);
+    [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr handle, Enumerator action, IntPtr data);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowText(IntPtr handle, StringBuilder text, int size);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr handle);
+    [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr handle);
+    [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr handle, uint message, IntPtr wparam, IntPtr lparam);
+
+    public static string PressInstall(IntPtr parent) {
+        string pressed = null;
+        EnumChildWindows(parent, (handle, _) => {
+            if (!IsWindowVisible(handle) || !IsWindowEnabled(handle)) return true;
+            var text = new StringBuilder(256);
+            GetWindowText(handle, text, text.Capacity);
+            var caption = text.ToString().Replace("&", "").Trim();
+            if (caption != "Install" && caption != "Next" && caption != "Next >") return true;
+            if (PostMessage(handle, 0x00F5, IntPtr.Zero, IntPtr.Zero)) pressed = caption;
+            return false;
+        }, IntPtr.Zero);
+        return pressed;
+    }
+}
+'@
     $install = Start-Process -FilePath $setup -ArgumentList @('/NORESTART', ('/DIR="' + $destination + '"')) -PassThru
     $rootWindow = [System.Windows.Automation.AutomationElement]::RootElement
-    $buttonCondition = [System.Windows.Automation.PropertyCondition]::new(
-        [System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
     $deadline = [DateTime]::UtcNow.AddSeconds(20)
     $confirm = $null
     $details = @()
@@ -34,19 +61,15 @@ function Install-FixtureThroughWizard([string]$setup) {
         foreach ($window in $children | Where-Object {
             $_.Current.ProcessId -in $ids -or $_.Current.Name -like 'Setup*LatAmCollector*'
         }) {
-            $buttons = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttonCondition)
-            $details += $window.Current.Name + ' [' + (($buttons | ForEach-Object { $_.Current.Name }) -join ', ') + ']'
-            $confirm = $buttons | Where-Object {
-                $_.Current.IsEnabled -and $_.Current.Name.Replace('&', '') -in @('Install', 'Next', 'Next >')
-            } | Select-Object -First 1
+            $details += $window.Current.Name
+            $confirm = [FixtureWindow]::PressInstall([IntPtr]$window.Current.NativeWindowHandle)
             if ($confirm) { break }
         }
         if ($confirm) { break }
         Start-Sleep -Milliseconds 400
     } while ([DateTime]::UtcNow -lt $deadline -and !$install.HasExited)
     if (!$confirm) { throw ('The installer action was unavailable. Windows observed ' + ($details -join ', ')) }
-    Write-Host "Clicking '$($confirm.Current.Name)' on the first page."
-    $confirm.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    Write-Host "Clicked '$confirm' on the first page."
     if (!$install.WaitForExit(25000) -or $install.ExitCode -ne 0) {
         throw 'The setup did not finish after clicking Install once.'
     }
