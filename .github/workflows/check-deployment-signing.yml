@@ -1,0 +1,16 @@
+name: Verify deployment signing
+on:
+  push:
+    branches: [codex/verify-deployment-signing-v0102]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify Authenticode wiring on a disposable fixture
+        shell: powershell
+        run: .\windows\verify-signing-fixture.ps1
