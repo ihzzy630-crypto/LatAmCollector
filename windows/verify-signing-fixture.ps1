@@ -21,18 +21,22 @@ function Install-FixtureThroughWizard([string]$setup) {
     Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
     $install = Start-Process -FilePath $setup -ArgumentList @('/NORESTART', ('/DIR="' + $destination + '"')) -PassThru
     $rootWindow = [System.Windows.Automation.AutomationElement]::RootElement
-    $windowCondition = [System.Windows.Automation.PropertyCondition]::new(
-        [System.Windows.Automation.AutomationElement]::NameProperty, 'Setup - LatAmCollector')
     $buttonCondition = [System.Windows.Automation.PropertyCondition]::new(
         [System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
     $deadline = [DateTime]::UtcNow.AddSeconds(20)
     $window = $null
     do {
-        $window = $rootWindow.FindFirst([System.Windows.Automation.TreeScope]::Children, $windowCondition)
+        $children = $rootWindow.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)
+        $window = $children | Where-Object {
+            $_.Current.ProcessId -eq $install.Id -or $_.Current.Name -like '*LatAmCollector*'
+        } | Select-Object -First 1
         if ($window) { break }
         Start-Sleep -Milliseconds 400
     } while ([DateTime]::UtcNow -lt $deadline -and !$install.HasExited)
-    if (!$window) { throw 'The LatAmCollector setup window did not become available.' }
+    if (!$window) {
+        Write-Host "Observed test setup process window '$($install.MainWindowTitle)'"
+        throw 'The LatAmCollector setup window did not become available.'
+    }
     $confirm = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttonCondition) |
         Where-Object { $_.Current.IsEnabled -and $_.Current.Name.Replace('&', '') -eq 'Install' } |
         Select-Object -First 1
