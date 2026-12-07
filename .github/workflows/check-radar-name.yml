@@ -1,0 +1,17 @@
+name: Verify the renamed Windows installer
+on:
+  push:
+    branches: [codex/verify-radar-name-v0103]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: windows-2025
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify the Chinese install page, automatic launch and signing support
+        shell: powershell
+        run: .\windows\verify-signing-fixture.ps1
