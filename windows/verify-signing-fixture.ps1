@@ -91,6 +91,10 @@ $legacyStartup = Join-Path ([Environment]::GetFolderPath('Startup')) 'LatAmColle
 foreach ($link in @($legacyDesktop, $legacyStartup)) {
     $shortcut = $shell.CreateShortcut($link)
     Write-Host "Old shortcut target [$($shortcut.TargetPath)] arguments [$($shortcut.Arguments)] directory [$($shortcut.WorkingDirectory)]"
+    $shellApp = New-Object -ComObject Shell.Application
+    $item = $shellApp.NameSpace((Split-Path -Parent $link)).ParseName((Split-Path -Leaf $link))
+    Write-Host "Shell property [$($item.ExtendedProperty('System.Link.TargetParsingPath'))]"
+    Write-Host "Shell link path [$($item.GetLink.Path)] target [$($item.GetLink.Target.Path)]"
 }
 # Exclude the marker created by no-browser startup on a previous test.
 # This certificate and its trust are limited to this disposable Windows runner.
