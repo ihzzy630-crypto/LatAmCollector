@@ -103,18 +103,19 @@ var
 
 function IsAppShortcut(const LinkPath, TargetPath, ArgumentPath: String): Boolean;
 var
-  Shell, Shortcut: Variant;
+  Shell, Folder, Item, Shortcut: Variant;
   ActualTarget, Arguments: String;
 begin
   Result := False;
   if not FileExists(LinkPath) then
     Exit;
   try
-    Shell := CreateOleObject('WScript.Shell');
-    Shortcut := Shell.CreateShortcut(LinkPath);
-    ActualTarget := Shortcut.TargetPath;
+    Shell := CreateOleObject('Shell.Application');
+    Folder := Shell.NameSpace(ExtractFileDir(LinkPath));
+    Item := Folder.ParseName(ExtractFileName(LinkPath));
+    Shortcut := Item.GetLink;
+    ActualTarget := Shortcut.Path;
     Arguments := Shortcut.Arguments;
-    Log('DEBUG shortcut actual [' + ActualTarget + '] expected [' + TargetPath + ']');
     Result := (CompareText(ActualTarget, TargetPath) = 0) and
       ((ArgumentPath = '') or (Pos(Uppercase('"' + ArgumentPath + '"'), Uppercase(Arguments)) > 0));
   except
