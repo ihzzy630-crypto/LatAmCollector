@@ -1,4 +1,5 @@
 $ErrorActionPreference = 'Stop'
+if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'The signing fixture is limited to disposable GitHub-hosted runners.' }
 $repository = Split-Path -Parent $PSScriptRoot
 $root = Join-Path $env:RUNNER_TEMP 'LatAmCollector signature fixture'
 $destination = Join-Path $env:RUNNER_TEMP 'LatAmCollector signature fixture installation'
@@ -15,7 +16,10 @@ $fingerprint = $certificate.Thumbprint
 $public = Join-Path $root 'fixture.cer'
 try {
     Export-Certificate -Cert $certificate -FilePath $public | Out-Null
-    Import-Certificate -FilePath $public -CertStoreLocation 'Cert:\CurrentUser\Root' | Out-Null
+    Write-Host 'Trusting the fixture certificate on the disposable runner.'
+    & certutil.exe -f -addstore Root $public
+    if ($LASTEXITCODE -ne 0) { throw 'The fixture root could not be registered.' }
+    Write-Host 'Compiling and signing the fixture.'
     & (Join-Path $root 'windows\build-setup.ps1') -CertificateThumbprint $fingerprint
     $setup = (Get-ChildItem -LiteralPath $dist -Filter 'LatAmCollector-Setup-*-x64.exe').FullName
     $install = Start-Process -FilePath $setup -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', ('/DIR="' + $destination + '"')) -Wait -PassThru
@@ -29,5 +33,5 @@ try {
         Write-Host "Verified signed and timestamped fixture $([IO.Path]::GetFileName($file))"
     }
 } finally {
-    Remove-Item -LiteralPath "Cert:\CurrentUser\Root\$fingerprint", "Cert:\CurrentUser\My\$fingerprint" -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath "Cert:\LocalMachine\Root\$fingerprint", "Cert:\CurrentUser\My\$fingerprint" -Force -ErrorAction SilentlyContinue
 }

@@ -9,6 +9,7 @@ permissions:
 jobs:
   verify:
     runs-on: windows-2025
+    timeout-minutes: 4
     steps:
       - uses: actions/checkout@v4
       - name: Verify Authenticode wiring on a disposable fixture
