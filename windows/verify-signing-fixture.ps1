@@ -2,7 +2,7 @@
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'The signing fixture is limited to disposable GitHub-hosted runners.' }
 $repository = Split-Path -Parent $PSScriptRoot
 $root = Join-Path $env:RUNNER_TEMP 'LatAmCollector signature fixture'
-$destination = Join-Path $env:RUNNER_TEMP 'LatAmCollector signature fixture installation'
+$destination = Join-Path $env:RUNNER_TEMP '旧版商品库 测试'
 $dist = Join-Path $root 'dist'
 New-Item -ItemType Directory -Path $root, $dist, (Join-Path $root 'build\review_models') -Force | Out-Null
 Copy-Item -LiteralPath (Join-Path $repository 'windows'), (Join-Path $repository 'chrome_extension') -Destination $root -Recurse
@@ -105,7 +105,8 @@ try {
     Write-Host 'Compiling and signing the fixture.'
     & (Join-Path $root 'windows\build-setup.ps1') -CertificateThumbprint $fingerprint
     $setup = (Resolve-Path -LiteralPath (Join-Path $dist 'Radar.exe')).Path
-    Install-FixtureThroughWizard $setup
+    $migrate = Start-Process -FilePath $setup -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', ('/LOG="' + (Join-Path $root 'migration.log') + '"')) -Wait -PassThru
+    if ($migrate.ExitCode -ne 0) { throw "Fixture upgrade exited with $($migrate.ExitCode)." }
     Get-Content -LiteralPath (Join-Path $root 'migration.log') | Select-String 'DEBUG shortcut'
     if ((Test-Path -LiteralPath $legacyDesktop) -or (Test-Path -LiteralPath $legacyStartup)) {
         throw 'A legacy shortcut was not removed.'
