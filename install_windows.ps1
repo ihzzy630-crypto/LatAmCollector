@@ -147,10 +147,11 @@ try {
         @{ Path = (Join-Path $Desktop "LatAmCollector.lnk"); Script = $OpenPlatform },
         @{ Path = (Join-Path $StartupFolder "LatAmCollector-AutoStart.lnk"); Script = $Launcher }
     )
+    $LinkShell = New-Object -ComObject Shell.Application
     foreach ($LegacyLink in $LegacyLinks) {
         if (!(Test-Path -LiteralPath $LegacyLink.Path -PathType Leaf)) { continue }
-        $PreviousShortcut = $Shell.CreateShortcut($LegacyLink.Path)
-        if ($PreviousShortcut.TargetPath -eq $VenvPythonw -and
+        $PreviousShortcut = $LinkShell.NameSpace((Split-Path -Parent $LegacyLink.Path)).ParseName((Split-Path -Leaf $LegacyLink.Path)).GetLink
+        if ($PreviousShortcut.Path -eq $VenvPythonw -and
             $PreviousShortcut.Arguments.IndexOf(('"' + $LegacyLink.Script + '"'), [StringComparison]::OrdinalIgnoreCase) -ge 0) {
             Remove-Item -LiteralPath $LegacyLink.Path -ErrorAction SilentlyContinue
         }
