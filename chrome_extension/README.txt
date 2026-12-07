@@ -1,4 +1,4 @@
-LatAmCollector Chrome Helper v0.10.1
+LatAmCollector Chrome Helper v0.10.2
 
 Install:
 1. Open Chrome and visit chrome://extensions

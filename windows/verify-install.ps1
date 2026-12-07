@@ -1,4 +1,7 @@
-param([Parameter(Mandatory)][string]$SetupFile)
+param(
+    [Parameter(Mandatory)][string]$SetupFile,
+    [string]$PreviousSetupFile
+)
 
 $ErrorActionPreference = 'Stop'
 $setup = (Resolve-Path -LiteralPath $SetupFile).Path
@@ -13,9 +16,10 @@ $setupLog = Join-Path $env:RUNNER_TEMP 'latam-setup-test.log'
 $service = $null
 $verified = $false
 
-function Install-Setup {
-    $setupArgs = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/TASKS=autostart', "/DIR=`"$installDir`"", "/LOG=`"$setupLog`"")
-    $process = Start-Process -FilePath $setup -ArgumentList $setupArgs -Wait -PassThru
+function Install-Setup([string]$File = $setup, [switch]$ReusePreviousDirectory) {
+    $setupArgs = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$setupLog`"")
+    if (!$ReusePreviousDirectory) { $setupArgs += @('/TASKS=autostart', "/DIR=`"$installDir`"") }
+    $process = Start-Process -FilePath $File -ArgumentList $setupArgs -Wait -PassThru
     if ($process.ExitCode -ne 0) { throw "Setup exited with code $($process.ExitCode)." }
 }
 
@@ -41,6 +45,7 @@ function Stop-TestService($process) {
 
 try {
     Install-Setup
+    if (Test-Path -LiteralPath $database) { throw 'The distribution must not contain a product library.' }
     $expectedManifest = Get-Content "$PSScriptRoot\..\chrome_extension\manifest.json" -Raw | ConvertFrom-Json
     $manifest = Get-Content "$installDir\chrome_extension\manifest.json" -Raw | ConvertFrom-Json
     if ($manifest.version -ne $expectedManifest.version -or
@@ -139,6 +144,38 @@ try {
     $removed = Start-Process -FilePath $uninstaller.FullName -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
     if ($removed.ExitCode -ne 0 -or (Test-Path -LiteralPath $exe) -or -not (Test-Path -LiteralPath $database)) {
         throw 'The uninstaller did not remove the app and preserve the product library.'
+    }
+    if ($PreviousSetupFile) {
+        $installDir = Join-Path $env:RUNNER_TEMP ('LatAm Previous ' + [char]0x6D4B)
+        $exe = Join-Path $installDir 'LatAmCollector.exe'
+        $pidFile = Join-Path $installDir 'data\server.pid'
+        $database = Join-Path $installDir 'data\latam_collector.db'
+        Install-Setup -File (Resolve-Path -LiteralPath $PreviousSetupFile).Path
+        $service = Start-Process -FilePath $exe -WorkingDirectory $installDir -ArgumentList '--no-browser' -PassThru
+        $previous = Wait-For-Service
+        if ($previous.version -ne '0.10.1' -or $previous.database -ne $database) {
+            throw 'The previous release did not start in its expected installation directory.'
+        }
+        Invoke-RestMethod -Uri "$url/api/capture" -Method Post -ContentType 'application/json' -Body $fixture | Out-Null
+        Invoke-RestMethod -Uri "$url/api/capture" -Method Post -ContentType 'application/json' -Body $ratingFixture | Out-Null
+        Invoke-RestMethod -Uri "$url/api/products/1" -Method Patch -ContentType 'application/json' -Body '{"note":"Keep on upgrade","is_favorite":true}' | Out-Null
+        Stop-TestService $service
+        $service = $null
+
+        # Exercise registration and folder selection without passing /DIR or /TASKS.
+        Install-Setup -ReusePreviousDirectory
+        $service = Start-Process -FilePath $startupShortcut -PassThru
+        $renewed = Wait-For-Service
+        $installedManifest = Get-Content -LiteralPath (Join-Path $installDir 'chrome_extension\manifest.json') -Raw | ConvertFrom-Json
+        $inventory = Invoke-RestMethod -Uri "$url/api/products?discovery=all"
+        $stats = Invoke-RestMethod -Uri "$url/api/stats"
+        if ($renewed.version -ne $expectedManifest.version -or $renewed.database -ne $database -or
+            $installedManifest.version -ne $expectedManifest.version -or
+            $inventory.total -ne 1 -or $inventory.items[0].note -ne 'Keep on upgrade' -or
+            !$inventory.items[0].is_favorite -or $stats.reviews -ne 1) {
+            throw 'The upgrade failed to keep the previous install directory, products, notes, favorites, or reviews.'
+        }
+        Write-Host 'Verified the v0.10.1 upgrade in its original Unicode path, including products, reviews, notes and autostart.'
     }
     $verified = $true
     Write-Host 'Verified Windows installation, shortcuts, Chrome files, review capture, keyword filtering, offline translation, reinstall and uninstall.'

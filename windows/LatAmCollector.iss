@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "0.10.1"
+  #define AppVersion "0.10.2"
 #endif
 
 [Setup]
@@ -8,10 +8,16 @@ AppName=LatAmCollector
 AppVersion={#AppVersion}
 AppPublisher=LatAmCollector
 AppPublisherURL=https://github.com/ihzzy630-crypto/LatAmCollector
+AppSupportURL=https://github.com/ihzzy630-crypto/LatAmCollector/issues
+AppUpdatesURL=https://github.com/ihzzy630-crypto/LatAmCollector/releases
+VersionInfoVersion={#AppVersion}
 DefaultDirName={code:DefaultInstallDir}
 DefaultGroupName=LatAmCollector
+DisableWelcomePage=yes
 DisableProgramGroupPage=yes
 DisableDirPage=no
+DisableReadyPage=yes
+DisableFinishedPage=yes
 UsePreviousAppDir=yes
 PrivilegesRequired=lowest
 MinVersion=10.0
@@ -26,6 +32,11 @@ OutputBaseFilename=LatAmCollector-Setup-{#AppVersion}-x64
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+SetupLogging=yes
+#ifdef Authenticode
+SignTool=latam-authenticode
+SignedUninstaller=yes
+#endif
 
 [Tasks]
 Name: "autostart"; Description: "Start the local service when I sign in to Windows"; Flags: unchecked
@@ -45,10 +56,46 @@ Name: "{group}\Windows Guide"; Filename: "{app}\Windows-Guide.txt"
 Name: "{userstartup}\LatAmCollector-AutoStart"; Filename: "{app}\LatAmCollector.exe"; Parameters: "--no-browser"; WorkingDir: "{app}"; Tasks: autostart
 
 [Run]
-Filename: "{app}\LatAmCollector.exe"; WorkingDir: "{app}"; Description: "Open LatAmCollector"; Flags: nowait postinstall skipifsilent
-Filename: "{app}\Windows-Guide.txt"; Description: "Read the Chrome helper setup guide"; Flags: shellexec nowait postinstall unchecked skipifsilent
+Filename: "{app}\LatAmCollector.exe"; WorkingDir: "{app}"; Flags: nowait skipifsilent
 
 [Code]
+var
+  AutoStartChoice: TNewCheckBox;
+
+procedure InitializeWizard;
+begin
+  AutoStartChoice := TNewCheckBox.Create(WizardForm);
+  AutoStartChoice.Parent := WizardForm.DirEdit.Parent;
+  AutoStartChoice.Left := WizardForm.DirEdit.Left;
+  AutoStartChoice.Top := WizardForm.DirEdit.Top + WizardForm.DirEdit.Height + ScaleY(14);
+  AutoStartChoice.Width := WizardForm.DirEdit.Width;
+  AutoStartChoice.Caption := 'Start LatAmCollector when I sign in to Windows';
+  AutoStartChoice.Checked := WizardIsTaskSelected('autostart');
+end;
+
+function ShouldSkipPage(PageID: Integer): Boolean;
+begin
+  Result := PageID = wpSelectTasks;
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if CurPageID = wpSelectDir then
+    WizardForm.NextButton.Caption := SetupMessage(msgButtonInstall);
+end;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+begin
+  if (CurPageID = wpSelectDir) and not WizardSilent() then
+  begin
+    if AutoStartChoice.Checked then
+      WizardSelectTasks('autostart')
+    else
+      WizardSelectTasks('!autostart');
+  end;
+  Result := True;
+end;
+
 function DefaultInstallDir(Param: String): String;
 var
   LegacyDir: String;
