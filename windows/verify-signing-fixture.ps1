@@ -24,23 +24,28 @@ function Install-FixtureThroughWizard([string]$setup) {
     $buttonCondition = [System.Windows.Automation.PropertyCondition]::new(
         [System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
     $deadline = [DateTime]::UtcNow.AddSeconds(20)
-    $window = $null
+    $confirm = $null
+    $details = @()
     do {
+        $relatedProcesses = @(Get-Process -Name ([IO.Path]::GetFileNameWithoutExtension($setup)) -ErrorAction SilentlyContinue)
+        $ids = @($install.Id) + @($relatedProcesses.Id)
         $children = $rootWindow.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)
-        $window = $children | Where-Object {
-            $_.Current.ProcessId -eq $install.Id -or $_.Current.Name -like '*LatAmCollector*'
-        } | Select-Object -First 1
-        if ($window) { break }
+        $details = @()
+        foreach ($window in $children | Where-Object {
+            $_.Current.ProcessId -in $ids -or $_.Current.Name -like 'Setup*LatAmCollector*'
+        }) {
+            $buttons = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttonCondition)
+            $details += $window.Current.Name + ' [' + (($buttons | ForEach-Object { $_.Current.Name }) -join ', ') + ']'
+            $confirm = $buttons | Where-Object {
+                $_.Current.IsEnabled -and $_.Current.Name.Replace('&', '') -in @('Install', 'Next', 'Next >')
+            } | Select-Object -First 1
+            if ($confirm) { break }
+        }
+        if ($confirm) { break }
         Start-Sleep -Milliseconds 400
     } while ([DateTime]::UtcNow -lt $deadline -and !$install.HasExited)
-    if (!$window) {
-        Write-Host "Observed test setup process window '$($install.MainWindowTitle)'"
-        throw 'The LatAmCollector setup window did not become available.'
-    }
-    $confirm = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttonCondition) |
-        Where-Object { $_.Current.IsEnabled -and $_.Current.Name.Replace('&', '') -eq 'Install' } |
-        Select-Object -First 1
-    if (!$confirm) { throw 'Expected Install on the initial wizard page.' }
+    if (!$confirm) { throw ('The installer action was unavailable. Windows observed ' + ($details -join ', ')) }
+    Write-Host "Clicking '$($confirm.Current.Name)' on the first page."
     $confirm.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
     if (!$install.WaitForExit(25000) -or $install.ExitCode -ne 0) {
         throw 'The setup did not finish after clicking Install once.'
