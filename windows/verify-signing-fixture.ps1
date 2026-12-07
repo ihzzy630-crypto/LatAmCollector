@@ -47,7 +47,7 @@ public static class FixtureWindow {
     }
 }
 '@
-    $install = Start-Process -FilePath $setup -ArgumentList @('/NORESTART', ('/DIR="' + $destination + '"')) -PassThru
+    $install = Start-Process -FilePath $setup -ArgumentList @('/NORESTART', ('/DIR="' + $destination + '"'), ('/LOG="' + (Join-Path $root 'migration.log') + '"')) -PassThru
     $rootWindow = [System.Windows.Automation.AutomationElement]::RootElement
     $deadline = [DateTime]::UtcNow.AddSeconds(20)
     $confirm = $null
@@ -79,6 +79,20 @@ public static class FixtureWindow {
     Write-Host 'Verified the single-page install wizard and automatic launch after one click.'
 }
 
+$compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+& $compiler (Join-Path $root 'windows\legacy-fixture.iss') | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'Legacy fixture compilation failed.' }
+$legacySetup = (Get-ChildItem -LiteralPath $dist -Filter 'LatAmCollector-Setup-*-x64.exe').FullName
+$legacy = Start-Process -FilePath $legacySetup -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/TASKS=autostart', ('/DIR="' + $destination + '"')) -Wait -PassThru
+if ($legacy.ExitCode -ne 0) { throw 'Legacy fixture installation failed.' }
+$shell = New-Object -ComObject WScript.Shell
+$legacyDesktop = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'LatAmCollector.lnk'
+$legacyStartup = Join-Path ([Environment]::GetFolderPath('Startup')) 'LatAmCollector-AutoStart.lnk'
+foreach ($link in @($legacyDesktop, $legacyStartup)) {
+    $shortcut = $shell.CreateShortcut($link)
+    Write-Host "Old shortcut target [$($shortcut.TargetPath)] arguments [$($shortcut.Arguments)] directory [$($shortcut.WorkingDirectory)]"
+}
+# Exclude the marker created by no-browser startup on a previous test.
 # This certificate and its trust are limited to this disposable Windows runner.
 $certificate = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=LatAmCollector CI Signing Fixture' -CertStoreLocation 'Cert:\CurrentUser\My' -HashAlgorithm SHA256 -KeyLength 2048 -NotAfter (Get-Date).AddDays(1)
 $fingerprint = $certificate.Thumbprint
@@ -92,6 +106,10 @@ try {
     & (Join-Path $root 'windows\build-setup.ps1') -CertificateThumbprint $fingerprint
     $setup = (Resolve-Path -LiteralPath (Join-Path $dist 'Radar.exe')).Path
     Install-FixtureThroughWizard $setup
+    Get-Content -LiteralPath (Join-Path $root 'migration.log') | Select-String 'DEBUG shortcut'
+    if ((Test-Path -LiteralPath $legacyDesktop) -or (Test-Path -LiteralPath $legacyStartup)) {
+        throw 'A legacy shortcut was not removed.'
+    }
     $uninstall = (Get-ChildItem -LiteralPath $destination -Filter 'unins*.exe' | Select-Object -First 1).FullName
     foreach ($file in @($setup, (Join-Path $destination 'LatAmCollector.exe'), $uninstall)) {
         $signature = Get-AuthenticodeSignature -LiteralPath $file

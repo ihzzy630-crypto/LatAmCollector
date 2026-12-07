@@ -114,6 +114,7 @@ begin
     Shortcut := Shell.CreateShortcut(LinkPath);
     ActualTarget := Shortcut.TargetPath;
     Arguments := Shortcut.Arguments;
+    Log('DEBUG shortcut actual [' + ActualTarget + '] expected [' + TargetPath + ']');
     Result := (CompareText(ActualTarget, TargetPath) = 0) and
       ((ArgumentPath = '') or (Pos(Uppercase('"' + ArgumentPath + '"'), Uppercase(Arguments)) > 0));
   except
