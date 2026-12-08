@@ -143,8 +143,14 @@
   function sheinPageIssue() {
     if (platformFromUrl(location.href) !== "shein") return "";
     const path = location.pathname.toLowerCase();
-    const text = String(document.body?.innerText || "").slice(0, 10000).replace(/\s+/g, " ").toLowerCase();
-    if (path.includes("/risk/challenge") || text.includes("verificar que você é humano") ||
+    const visibleText = String(document.body?.innerText || "");
+    const text = visibleText.slice(0, 10000).replace(/\s+/g, " ").toLowerCase();
+    const verificationFrame = [...document.querySelectorAll('iframe[src*="captcha" i],iframe[title*="captcha" i],iframe[src*="/risk/challenge" i]')].some(frame => {
+      const rect = frame.getBoundingClientRect();
+      return rect.width > 20 && rect.height > 20 && rect.bottom > 0 && rect.right > 0 &&
+        rect.top < window.innerHeight && rect.left < window.innerWidth && getComputedStyle(frame).visibility === "visible";
+    });
+    if (/验证您是人类|验证你是人类|我是人类/.test(visibleText) || verificationFrame || path.includes("/risk/challenge") || text.includes("verificar que você é humano") ||
         text.includes("eu sou humano") || text.includes("verify you are human") || text.includes("captcha")) {
       return "challenge";
     }
@@ -409,19 +415,25 @@
     return match ? match[1] : "";
   }
 
-  function sheinCard(anchor) {
-    const fallback = anchor.closest('[data-goods-id],[data-product-id],[class*="product-card" i],[class*="product-item" i],[class*="goods-item" i],li') || anchor.parentElement;
+  const SHEIN_PRODUCT_LINKS = 'a[href*="-p-"],a[href*="goods_id="],a[href*="product_id="],a[data-goods-id],a[data-product-id]';
+
+  function sheinCard(anchor, goodsId) {
+    let best = anchor;
     let current = anchor;
     for (let depth = 0; depth < 8 && current && current !== document.body; depth += 1) {
-      const productLinks = current.querySelectorAll?.('a[href*="-p-"],a[href*="goods_id="]') || [];
-      if (productLinks.length > 4) break;
+      const cardId = current.getAttribute("data-goods-id") || current.getAttribute("data-product-id");
+      if (cardId && cardId !== goodsId) break;
+      const links = current.querySelectorAll(SHEIN_PRODUCT_LINKS);
+      if (Array.from(links).some(link => sheinProductId(link) !== goodsId)) break;
       const text = textOf(current);
       const hasPrice = /R\$\s*[0-9]/i.test(text);
-      const hasSales = /[0-9][0-9.,]*\s*(?:k|mil|mi|m)?\+?\s*vendid[oa]s?/i.test(text);
-      if (hasPrice && hasSales) return current;
+      if (hasPrice) best = current;
+      if (current.matches('[data-goods-id],[data-product-id],li') && current !== anchor) return current;
+      if (hasPrice && /vendid[oa]s?/i.test(text)) return current;
+      if (current.matches('[class~="product-card" i],[class~="product-item" i],[class~="goods-item" i]')) return current;
       current = current.parentElement;
     }
-    return fallback;
+    return best;
   }
 
   function firstText(root, selectors) {
@@ -434,13 +446,13 @@
 
   function scanSheinProducts() {
     if (platformFromUrl(location.href) !== "shein" || sheinPageIssue()) return [];
-    const links = document.querySelectorAll('a[href*="-p-"],a[href*="goods_id="],a[data-goods-id]');
+    const links = document.querySelectorAll(SHEIN_PRODUCT_LINKS);
     const found = new Map();
     const category = firstText(document, ["h1", '[class*="category-title" i]']) || document.title;
     for (const anchor of links) {
-      const card = sheinCard(anchor);
-      const goodsId = sheinProductId(anchor, card);
+      const goodsId = sheinProductId(anchor, anchor.closest("[data-goods-id],[data-product-id]"));
       if (!goodsId || found.has(goodsId)) continue;
+      const card = sheinCard(anchor, goodsId);
       const cardText = textOf(card).slice(0, 5000);
       const image = card?.querySelector("img") || anchor.querySelector("img");
       const title = anchor.getAttribute("title") || firstText(card, [
@@ -481,14 +493,18 @@
     });
   }
 
+  function sheinFingerprint(item) {
+    return JSON.stringify([item.goods_name, item.sale_price_text, item.sold_num_text,
+      item.comment_rank_average, item.product_url, item.goods_img, item.mall_name, item.category_name]);
+  }
+
   function passiveSheinCapture() {
     if (bulkRunning || sheinPageIssue()) return;
+    const job = readSheinJob();
+    if ((job?.running || job?.waitingForVerification) && job.sourceKey === sheinSourceKey()) return;
     const products = scanSheinProducts();
     const changed = products.filter((item) => {
-      const fingerprint = [
-        item.goods_name, item.sale_price_text, item.sold_num_text,
-        item.comment_rank_average, item.product_url
-      ].join("|");
+      const fingerprint = sheinFingerprint(item);
       if (passiveSheinFingerprints.get(item.goods_id) === fingerprint) return false;
       passiveSheinFingerprints.set(item.goods_id, fingerprint);
       return true;
@@ -499,12 +515,6 @@
       platform: "shein", page: 0, captured: 0, nextOffset: 0,
       sourceKey: sheinSourceKey(), message: `已识别当前 SHEIN 页面 ${products.length} 件商品`
     });
-  }
-
-  function schedulePassiveSheinCapture() {
-    if (platformFromUrl(location.href) !== "shein") return;
-    clearTimeout(domTimer);
-    domTimer = setTimeout(passiveSheinCapture, 1800);
   }
 
   async function runShopeeBulk(command) {
@@ -602,10 +612,14 @@
     }
   }
 
+  function readSheinJob() {
+    try { return JSON.parse(sessionStorage.getItem(SHEIN_JOB_KEY) || "null"); } catch (_) { return null; }
+  }
+
   function loadSheinJob(command) {
-    let stored = null;
-    try { stored = JSON.parse(sessionStorage.getItem(SHEIN_JOB_KEY) || "null"); } catch (_) {}
-    if (command.resume && stored && stored.sourceKey === sheinSourceKey()) {
+    const stored = readSheinJob();
+    if ((command.resume || stored?.waitingForVerification) && stored && stored.sourceKey === sheinSourceKey()) {
+      stored.waitingForVerification = false;
       stored.running = true;
       stored.maxItems = Math.min(6000, Math.max(20, Number(command.maxItems) || stored.maxItems || 3000));
       return stored;
@@ -630,6 +644,7 @@
     let previousHeight = 0;
     let previousCount = 0;
     const collected = new Map();
+    const seen = new Set(job.seenIds);
     for (let round = 0; round < 80 && bulkRunning && currentRunId === bulkRunId; round += 1) {
       const issue = sheinPageIssue();
       if (issue) throw new Error(sheinIssueMessage(issue));
@@ -641,7 +656,7 @@
         nextOffset: job.seenIds.length, maxItems: job.maxItems,
         message: `SHEIN 第 ${job.page + 1} 页已加载 ${visibleUnique} 件，正在自动滚动…`
       });
-      if (job.seenIds.length + visibleUnique >= job.maxItems) break;
+      if (seen.size + [...collected.keys()].filter(id => !seen.has(id)).length >= job.maxItems) break;
       window.scrollTo({ top: height, behavior: "smooth" });
       await pacedDelay(SHEIN_SCROLL_MIN_MS, SHEIN_SCROLL_MAX_MS);
       const issueAfterScroll = sheinPageIssue();
@@ -691,11 +706,12 @@
   }
 
   async function runSheinBulk(command) {
+    if (bulkRunning) return;
     const initialIssue = sheinPageIssue();
     if (initialIssue) {
       let stored = null;
       try { stored = JSON.parse(sessionStorage.getItem(SHEIN_JOB_KEY) || "null"); } catch (_) {}
-      if (stored) { stored.running = false; saveSheinJob(stored); }
+      if (stored?.running) { stored.running = false; stored.waitingForVerification = initialIssue === "challenge"; saveSheinJob(stored); }
       emitBulkStatus("error", {
         platform: "shein", captured: stored?.seenIds?.length || 0,
         nextOffset: stored?.seenIds?.length || 0, message: sheinIssueMessage(initialIssue)
@@ -714,9 +730,12 @@
     try {
       while (bulkRunning && currentRunId === bulkRunId && job.seenIds.length < job.maxItems) {
         const currentUrl = location.href;
+        job.pageUrl = currentUrl;
+        saveSheinJob(job);
         const products = await scrollSheinPage(job, currentRunId);
         if (!bulkRunning || currentRunId !== bulkRunId) return;
         const seen = new Set(job.seenIds);
+        for (const item of products) passiveSheinFingerprints.set(item.goods_id, sheinFingerprint(item));
         const fresh = products.filter((item) => !seen.has(item.goods_id)).slice(0, job.maxItems - seen.size);
         if (fresh.length) {
           publishSheinDom(fresh);
@@ -758,6 +777,8 @@
         const issueBeforePage = sheinPageIssue();
         if (issueBeforePage) throw new Error(sheinIssueMessage(issueBeforePage));
         if (next.href) {
+          job.pageUrl = next.href;
+          saveSheinJob(job);
           location.assign(next.href);
           return;
         }
@@ -767,6 +788,8 @@
         await pacedDelay(SHEIN_SCROLL_MIN_MS, SHEIN_SCROLL_MAX_MS);
       }
     } catch (error) {
+      if (currentRunId !== bulkRunId) return;
+      job.waitingForVerification = error?.message === sheinIssueMessage("challenge");
       job.running = false;
       saveSheinJob(job);
       bulkRunning = false;
@@ -808,7 +831,11 @@
           if (issue) stopShopee(issue);
         }
         const status = platformFromUrl(location.href) === "shopee" ? shopeeStatusForTab() : bulkProgress;
-        dispatchBulkStatus({ ...status, snapshot: true });
+        if (platformFromUrl(location.href) === "shein" && sheinPageIssue() === "challenge") {
+          dispatchBulkStatus({ ...status, platform: "shein", status: "blocked", message: sheinIssueMessage("challenge"), snapshot: true });
+        } else {
+          dispatchBulkStatus({ ...status, snapshot: true });
+        }
       } else if (command.action === "save_category" && platformFromUrl(location.href) === "shopee") {
         const issue = currentShopeeIssue();
         if (issue) stopShopee(issue);
@@ -823,7 +850,7 @@
         if (platformFromUrl(location.href) === "shein") {
           let job = null;
           try { job = JSON.parse(sessionStorage.getItem(SHEIN_JOB_KEY) || "null"); } catch (_) {}
-          if (job) { job.running = false; saveSheinJob(job); }
+          if (job) { job.running = false; job.waitingForVerification = false; saveSheinJob(job); }
         }
         emitBulkStatus("stopped", { message: "已暂停，可稍后继续" });
       } else if (command.action === "start") {
@@ -897,28 +924,44 @@
 
   function initializeSheinPage() {
     if (platformFromUrl(location.href) !== "shein") return;
-    const issue = sheinPageIssue();
-    if (issue) {
-      let job = null;
-      try { job = JSON.parse(sessionStorage.getItem(SHEIN_JOB_KEY) || "null"); } catch (_) {}
-      if (job?.running) {
-        job.running = false;
-        saveSheinJob(job);
-        emitBulkStatus("error", {
-          platform: "shein", captured: job.seenIds?.length || 0, nextOffset: job.seenIds?.length || 0,
-          message: sheinIssueMessage(issue)
-        });
+    const check = () => {
+      const issue = sheinPageIssue();
+      if (bulkRunning && issue !== "challenge") return;
+      const job = readSheinJob();
+      if (issue) {
+        if (job?.running) {
+          if (bulkRunning) { bulkRunning = false; bulkRunId += 1; }
+          job.running = false;
+          job.waitingForVerification = issue === "challenge";
+          saveSheinJob(job);
+          emitBulkStatus("error", { platform: "shein", page: job.page, captured: job.seenIds.length,
+            nextOffset: job.seenIds.length, sourceKey: job.sourceKey, message: sheinIssueMessage(issue) });
+        }
+        return;
       }
-      return;
-    }
-    schedulePassiveSheinCapture();
-    const observer = new MutationObserver(schedulePassiveSheinCapture);
-    if (document.body) observer.observe(document.body, { childList: true, subtree: true });
-    let job = null;
-    try { job = JSON.parse(sessionStorage.getItem(SHEIN_JOB_KEY) || "null"); } catch (_) {}
-    if (job?.running && job.sourceKey === sheinSourceKey()) {
-      setTimeout(() => runSheinBulk({ resume: true, maxItems: job.maxItems }), 4500 + Math.floor(Math.random() * 2500));
-    }
+      if ((job?.running || job?.waitingForVerification) && job.sourceKey === sheinSourceKey()) {
+        if (!document.querySelector(SHEIN_PRODUCT_LINKS)) return;
+        if (job.waitingForVerification && job.pageUrl && platformFromUrl(job.pageUrl) === "shein" &&
+            sheinSourceKey(job.pageUrl) === job.sourceKey &&
+            new URL(job.pageUrl).searchParams.get("page") !== new URL(location.href).searchParams.get("page")) {
+          job.waitingForVerification = false;
+          job.running = true;
+          saveSheinJob(job);
+          location.assign(job.pageUrl);
+          return;
+        }
+        runSheinBulk({ resume: true, maxItems: job.maxItems });
+        return;
+      }
+      passiveSheinCapture();
+    };
+    const schedule = () => {
+      if (domTimer) return;
+      domTimer = setTimeout(() => { domTimer = 0; check(); }, 1800);
+    };
+    schedule();
+    const observer = new MutationObserver(schedule);
+    if (document.body) observer.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true });
   }
 
   function initializePage() {

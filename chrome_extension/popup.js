@@ -47,6 +47,7 @@ function renderBulk(status) {
   document.getElementById("bulk-actions").style.gridTemplateColumns = categoryPage ? "1fr" : "";
   document.getElementById("bulk-help").textContent = categoryPage
     ? "分类页会收集正常浏览时加载的商品。想批量采集，可以切到「Mais Recente」或搜索商品。"
+    : activePlatform === "shein" ? "遇到验证时，请在原标签页手动完成。列表恢复后，助手会继续未完成的任务。"
     : "Shopee 出现页面错误或验证时会暂停。手动打开正常商品列表后，可再开始采集。";
   stop.hidden = categoryPage;
   const captured = Number(status?.captured || 0);
@@ -108,9 +109,9 @@ function platformForTab(tab) {
   return "";
 }
 
-async function readShopeeStatus(tabId) {
+async function readTabStatus(tabId, platform) {
   try {
-    const response = await chrome.tabs.sendMessage(tabId, { type: "LATAM_GET_SHOPEE_STATUS" }, { frameId: 0 });
+    const response = await chrome.tabs.sendMessage(tabId, { type: platform === "shein" ? "LATAM_GET_SHEIN_STATUS" : "LATAM_GET_SHOPEE_STATUS" }, { frameId: 0 });
     if (response?.ok) return response.status;
   } catch (_) {}
   return null;
@@ -126,28 +127,27 @@ async function refresh() {
       reviewCount: 0,
       lastCapture: null,
       lastError: null,
-      bulkStatus: { status: "idle" },
       bulkMaxItems: 3000
     })
   ]);
   const platform = platformForTab(tab);
-  const shopeeStatus = platform === "shopee" ? await readShopeeStatus(tab.id) : null;
+  const tabStatus = platform ? await readTabStatus(tab.id, platform) : null;
   activeTab = tab;
   activePlatform = platform;
   platformReady = local.ready;
-  pageReady = platform === "shopee" ? Boolean(shopeeStatus) : platform === "shein";
+  pageReady = Boolean(tabStatus);
   setStatus("platform", local.message, local.ready);
   document.getElementById("page-name").textContent = platform === "shein" ? "SHEIN 页面" : platform === "shopee" ? "Shopee 页面" : "采集页面";
   let pageMessage = "请打开 Shopee / SHEIN";
-  if (platform === "shein") pageMessage = "已连接";
+  if (platform === "shein") pageMessage = pageReady ? "已连接" : "请刷新当前 SHEIN 标签页";
   if (platform === "shopee") {
-    if (!shopeeStatus) pageMessage = "请重开或刷新当前标签页";
-    else if (shopeeStatus.status === "blocked") pageMessage = "采集已暂停";
-    else if (shopeeStatus.status === "idle") pageMessage = "等待商品列表";
-    else if (shopeeStatus.mode === "category_page") pageMessage = "已识别分类列表";
+    if (!tabStatus) pageMessage = "请重开或刷新当前标签页";
+    else if (tabStatus.status === "blocked") pageMessage = "采集已暂停";
+    else if (tabStatus.status === "idle") pageMessage = "等待商品列表";
+    else if (tabStatus.mode === "category_page") pageMessage = "已识别分类列表";
     else pageMessage = "已连接";
   }
-  setStatus("page", pageMessage, pageReady && shopeeStatus?.status !== "blocked");
+  setStatus("page", pageMessage, pageReady && tabStatus?.status !== "blocked");
 
   document.getElementById("captures").textContent = state.captureCount;
   document.getElementById("products").textContent = local.stats?.products ?? state.productCount;
@@ -163,8 +163,8 @@ async function refresh() {
     last.textContent = "最近捕获：" + new Date(state.lastCapture).toLocaleString();
     last.className = "muted";
   }
-  if (platform === "shopee") renderBulk(shopeeStatus || { status: "idle", message: "重开 Shopee 标签页后再查看采集状态" });
-  else renderBulk(platform === "shein" && state.bulkStatus?.platform === "shein" ? state.bulkStatus : { status: "idle" });
+  if (platform === "shopee") renderBulk(tabStatus || { status: "idle", message: "重开 Shopee 标签页后再查看采集状态" });
+  else renderBulk(tabStatus || { status: "idle", message: platform === "shein" ? "当前页面助手尚未连接，请刷新此标签页" : pageMessage });
 }
 
 async function sendBulkCommand(action) {
@@ -209,7 +209,7 @@ async function sendBulkCommand(action) {
   if (!categoryPage) await chrome.storage.local.set({ bulkMaxItems: maxItems });
   const resume = action === "start" && ["stopped", "error"].includes(bulkSnapshot.status) && Number(bulkSnapshot.nextOffset || 0) > 0;
   try {
-    await chrome.tabs.sendMessage(activeTab.id, {
+    const response = await chrome.tabs.sendMessage(activeTab.id, {
       type: "LATAM_BULK_COMMAND",
       command: {
         action: categoryPage && action === "start" ? "save_category" : action,
@@ -219,7 +219,8 @@ async function sendBulkCommand(action) {
         captured: resume ? Number(bulkSnapshot.captured || 0) : 0,
         sourceKey: resume ? bulkSnapshot.sourceKey : ""
       }
-    });
+    }, { frameId: 0 });
+    if (!response?.ok) throw new Error("Missing command acknowledgement");
     document.getElementById("bulk-state").textContent = action === "stop"
       ? "正在暂停…" : categoryPage ? "正在保存本页…" : "命令已发送，正在准备…";
   } catch (_) {

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Leida 助手",
-  "version": "0.10.3",
+  "version": "0.10.6",
   "description": "将 Shopee 和 SHEIN 巴西站的公开商品及评论保存到本地 Leida。",
   "permissions": ["storage", "tabs"],
   "host_permissions": [

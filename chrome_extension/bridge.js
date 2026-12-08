@@ -142,6 +142,11 @@
   });
 
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+    if (message?.type === "LATAM_GET_SHEIN_STATUS") {
+      const status = readMainStatus();
+      sendResponse({ ok: Boolean(status), status });
+      return false;
+    }
     if (message?.type === "LATAM_GET_SHOPEE_STATUS") {
       let status = readMainStatus();
       if (status?.status === "idle" && queue.listingCards(document, location.href).items.length) {
