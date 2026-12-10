@@ -8,8 +8,8 @@ SHEIN_JOB_KEY:'test',SHEIN_PRODUCT_LINKS:'a',platformFromUrl:()=>'shein',sheinSo
 document:{body:{},querySelector:()=>true},MutationObserver:class{constructor(f){mut=f} observe(){}},setTimeout:f=>(tick=f,1),
 emitBulkStatus:s=>states.push(s),scrollSheinPage:async()=>['old','new'].map(goods_id=>({goods_id})),publishSheinDom:xs=>sent.push(...xs.map(x=>x.goods_id)),nextSheinPageTarget:()=>null};
 vm.createContext(ctx);
-vm.runInContext('let domTimer=0,bulkRunning=false,bulkRunId=0; const passiveSheinFingerprints=new Map();'+
-part('function readSheinJob','function clearSheinJob')+part('function sheinFingerprint','function passiveSheinCapture')+
+vm.runInContext('let domTimer=0,bulkRunning=false,bulkRunId=0;'+
+part('function readSheinJob','function clearSheinJob')+
 part('async function runSheinBulk','async function runBulk')+part('function initializeSheinPage','function initializePage')+'initializeSheinPage();',ctx);
 (async()=>{tick();assert.equal(JSON.parse(saved).waitingForVerification,true);assert.deepEqual(sent,[]);
 issue='';mut();tick();await new Promise(setImmediate);

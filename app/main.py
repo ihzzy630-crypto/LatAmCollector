@@ -27,7 +27,10 @@ from openpyxl import Workbook
 from . import review_translation
 from .categories import CATEGORY_GROUPS, CATEGORY_ORIGIN_RANK, CATEGORIES, classify_stored_product
 from .database import DB_PATH, add_log, connect, initialize, normalize_existing_categories
-from .discovery import GROWTH_CATALOG, SHOPEE_CARD_SOURCE, record_sale, shopee_listing_source, window_start
+from .discovery import (
+    GROWTH_CATALOG, PAGE_PRODUCT_SOURCE, SHEIN_CARD_SOURCE, SHOPEE_CARD_SOURCE, STOREFRONT_HOSTS,
+    public_storefront_page, record_sale, shopee_listing_source, window_start,
+)
 from .parser import detect_platform, parse_products, parse_reviews
 from .review_capture import reconcile_review_identity, review_target
 
@@ -35,7 +38,7 @@ from .review_capture import reconcile_review_identity, review_target
 PLATFORM_HOST = "127.0.0.1"
 PLATFORM_PORT = 8765
 PLATFORM_URL = f"http://{PLATFORM_HOST}:{PLATFORM_PORT}"
-APP_VERSION = "0.10.6"
+APP_VERSION = "0.10.7"
 
 
 def resource_path(relative: str) -> Path:
@@ -594,7 +597,10 @@ def import_payload(
     products_found = parse_products(payload, platform)
     reviews_found = parse_reviews(payload, platform)
     listing_source = shopee_listing_source(page_url) if platform == "shopee" else ""
-    card_observation = platform == "shopee" and urlparse(source_url).path == SHOPEE_CARD_SOURCE
+    source_path = urlparse(source_url).path
+    card_observation = source_path in {SHOPEE_CARD_SOURCE, SHEIN_CARD_SOURCE, PAGE_PRODUCT_SOURCE}
+    if source_path == PAGE_PRODUCT_SOURCE and not listing_source:
+        listing_source = "browse"
     new_products = updated_products = skipped_products = 0
     new_reviews = updated_reviews = 0
     saved_review_ids: set[str] = set()
@@ -602,23 +608,41 @@ def import_payload(
     with connect() as db:
         db.execute("BEGIN IMMEDIATE")
         captured_at = datetime.now(timezone.utc).isoformat(timespec="microseconds")
-        existing_columns = "id" if skip_existing else "*"
+        existing_columns = "id, dom_only" if skip_existing else "*"
         for p in products_found:
-            existing = db.execute(
-                f"SELECT {existing_columns} FROM products WHERE platform=? AND shop_id=? AND item_id=?",
-                (p["platform"], p["shop_id"], p["item_id"]),
-            ).fetchone()
+            if platform == "shein":
+                # A goods ID is shared by the card and detail response, even when only the latter gives a mall ID.
+                existing = db.execute(
+                    f"""SELECT {existing_columns} FROM products WHERE platform='shein' AND item_id=?
+                        ORDER BY (shop_id=?) DESC, id LIMIT 1""",
+                    (p["item_id"], p["shop_id"]),
+                ).fetchone()
+            else:
+                existing = db.execute(
+                    f"SELECT {existing_columns} FROM products WHERE platform=? AND shop_id=? AND item_id=?",
+                    (p["platform"], p["shop_id"], p["item_id"]),
+                ).fetchone()
             if existing and skip_existing:
-                skipped_products += 1
-                continue
+                if card_observation or not existing["dom_only"]:
+                    skipped_products += 1
+                    continue
+                existing = db.execute("SELECT * FROM products WHERE id=?", (existing["id"],)).fetchone()
             historical_available = p.pop("_historical_available", False)
             monthly_available = p.pop("_monthly_available", False)
             historical_observation = p.pop("_historical_observation", False)
             observed_sold = p["historical_sold"]
             observed_estimated = p["historical_sold_estimated"]
-            p.update(first_seen_at=captured_at, listing_source=listing_source)
+            p.update(first_seen_at=captured_at, listing_source=listing_source, dom_only=int(card_observation))
             if existing:
                 existing = dict(existing)
+                if platform == "shein" and existing["shop_id"] == "shein" and p["shop_id"] != "shein" and not card_observation:
+                    db.execute("UPDATE products SET shop_id=? WHERE id=?", (p["shop_id"], existing["id"]))
+                    db.execute(
+                        "UPDATE reviews SET shop_id=? WHERE platform='shein' AND item_id=? AND shop_id='shein'",
+                        (p["shop_id"], p["item_id"]),
+                    )
+                else:
+                    p["shop_id"] = existing["shop_id"]
                 if CATEGORY_ORIGIN_RANK.get(existing["category_origin"], 0) > CATEGORY_ORIGIN_RANK[p["category_origin"]]:
                     p["category"] = existing["category"]
                     p["category_origin"] = existing["category_origin"]
@@ -640,9 +664,13 @@ def import_payload(
                     if not p.get(nullable):
                         p[nullable] = existing[nullable]
                 if card_observation:
-                    p["rating"] = existing["rating"]
-                    p["review_count"] = existing["review_count"]
+                    p["rating"] = existing["rating"] or p["rating"]
+                    p["review_count"] = existing["review_count"] or p["review_count"]
+                    p["dom_only"] = existing["dom_only"]
                     p["raw_json"] = existing["raw_json"] or p["raw_json"]
+                elif existing["dom_only"]:
+                    p["rating"] = p["rating"] or existing["rating"]
+                    p["review_count"] = p["review_count"] or existing["review_count"]
                 p["historical_sold_delta"] = int(p["historical_sold"] or 0) - int(existing["historical_sold"] or 0)
                 p["monthly_sold_delta"] = int(p["monthly_sold"] or 0) - int(existing["monthly_sold"] or 0)
                 p["price_delta"] = round(float(p["price"] or 0) - float(existing["price"] or 0), 2)
@@ -665,13 +693,13 @@ def import_payload(
                     historical_sold_text,monthly_sold_text,historical_sold_estimated,monthly_sold_estimated,
                     historical_sold_delta,monthly_sold_delta,price_delta,rating,review_count,created_at,
                     shop_name,shop_location,product_url,image_url,raw_json,capture_count,last_changed_at,
-                    first_seen_at,listing_source,collection_status
+                    first_seen_at,listing_source,collection_status,dom_only
                 ) VALUES (
                     :platform,:item_id,:shop_id,:title,:category,:category_origin,:price,:historical_sold,:monthly_sold,
                     :historical_sold_text,:monthly_sold_text,:historical_sold_estimated,:monthly_sold_estimated,
                     :historical_sold_delta,:monthly_sold_delta,:price_delta,:rating,:review_count,:created_at,
                     :shop_name,:shop_location,:product_url,:image_url,:raw_json,:capture_count,:last_changed_at,
-                    :first_seen_at,:listing_source,'new'
+                    :first_seen_at,:listing_source,'new',:dom_only
                 ) ON CONFLICT(platform,shop_id,item_id) DO UPDATE SET
                     title=excluded.title, category=excluded.category,
                     category_origin=excluded.category_origin, price=excluded.price,
@@ -688,7 +716,7 @@ def import_payload(
                     listing_source=CASE WHEN products.listing_source='' THEN excluded.listing_source ELSE products.listing_source END,
                     shop_name=excluded.shop_name, shop_location=excluded.shop_location,
                     product_url=excluded.product_url, image_url=excluded.image_url,
-                    raw_json=excluded.raw_json, imported_at=CURRENT_TIMESTAMP
+                    raw_json=excluded.raw_json, dom_only=excluded.dom_only, imported_at=CURRENT_TIMESTAMP
                     RETURNING id""",
                 p,
             ).fetchone()
@@ -791,9 +819,14 @@ async def capture_from_chrome(request: Request):
         body = await request.json()
     except Exception as exc:
         raise HTTPException(400, "无效的采集数据") from exc
+    if not isinstance(body, dict):
+        raise HTTPException(400, "无效的采集数据")
     source_url = str(body.get("source_url") or "")
     payload = body.get("payload")
-    parsed_url = urlparse(source_url)
+    try:
+        parsed_url = urlparse(source_url)
+    except ValueError as exc:
+        raise HTTPException(400, "采集来源地址无效") from exc
     host = (parsed_url.hostname or "").lower()
     platform = ""
     if host == "shopee.com.br" or host.endswith(".shopee.com.br"):
@@ -806,11 +839,14 @@ async def capture_from_chrome(request: Request):
     if platform == "shopee" and parsed_url.path == SHOPEE_CARD_SOURCE:
         if host not in {"shopee.com.br", "www.shopee.com.br"} or not shopee_listing_source(page_url):
             raise HTTPException(400, "Shopee 商品卡片必须来自公开的分类或搜索页")
+    elif parsed_url.path == PAGE_PRODUCT_SOURCE:
+        if parsed_url.netloc.lower() not in STOREFRONT_HOSTS[platform] or not public_storefront_page(page_url, platform):
+            raise HTTPException(400, "自动商品识别必须来自同平台的公开页面")
     elif not any(marker in source_url.lower() for marker in CAPTURE_URL_MARKERS[platform]):
         raise HTTPException(400, "不是已支持的数据接口")
     if not isinstance(payload, dict):
         raise HTTPException(400, "响应内容不是 JSON 对象")
-    refresh_products = body.get("refresh_products") is True
+    refresh_products = body.get("refresh_products") is True and parsed_url.path != PAGE_PRODUCT_SOURCE
     result = import_payload(
         payload, f"Chrome采集助手/{platform}", source_url, page_url=page_url, skip_existing=not refresh_products,
     )
@@ -956,7 +992,7 @@ def system_info():
         "version": APP_VERSION,
         "database": str(DB_PATH),
         "connectors": {"shopee": "Chrome采集助手可用", "shein": "Chrome采集助手可用", "mercadolivre": "待开发"},
-        "features": ["Shopee/SHEIN 列表批量采集", "标准品类与手动改类", "Shopee 商品缩略图与历史补图", "SHEIN 自动滚动翻页", "暂停续采", "风控页安全停止", "静默伴随启动", "销量口径切换", "销量上下限", "数据可信度", "变化追踪", "选品参考分", "收藏备注", "单品评论自动采集", "评论关键词", "评论本机中文翻译"],
+        "features": ["公开页面商品自动识别", "Shopee/SHEIN 列表批量采集", "标准品类与手动改类", "Shopee 商品缩略图与历史补图", "SHEIN 自动滚动翻页", "暂停续采", "风控页安全停止", "静默伴随启动", "销量口径切换", "销量上下限", "数据可信度", "变化追踪", "选品参考分", "收藏备注", "单品评论自动采集", "评论关键词", "评论本机中文翻译"],
     }
 
 

@@ -3,10 +3,20 @@ from __future__ import annotations
 import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 
 SHOPEE_CARD_SOURCE = "/__latam_collector_dom__/listing"
+SHEIN_CARD_SOURCE = "/__latam_collector_dom__/product-list"
+PAGE_PRODUCT_SOURCE = "/__latam_collector_dom__/products"
+STOREFRONT_HOSTS = {
+    "shopee": {"shopee.com.br", "www.shopee.com.br"},
+    "shein": {"br.shein.com", "www.br.shein.com"},
+}
+PRIVATE_PAGE = re.compile(
+    r"^/(?:(?:buyer|my)/)?(?:account|api|cart|chat|checkout|login|logout|messages|orders?|purchase|"
+    r"register|risk|seller|sign-?in|user|captcha|challenge|verify|verification)(?:/|$)", re.I,
+)
 DISCOVERY_DAYS = 7
 
 
@@ -23,6 +33,15 @@ def shopee_listing_source(page_url: str) -> str:
     else:
         return ""
     return "newest" if params.get("sortBy") == ["ctime"] else kind
+
+
+def public_storefront_page(page_url: str, platform: str) -> bool:
+    try:
+        page = urlparse(page_url)
+    except ValueError:
+        return False
+    return (page.scheme == "https" and page.netloc.lower() in STOREFRONT_HOSTS[platform]
+            and not PRIVATE_PAGE.match(unquote(page.path)))
 
 
 def window_start() -> str:

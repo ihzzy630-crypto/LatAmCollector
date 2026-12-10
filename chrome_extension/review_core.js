@@ -40,8 +40,11 @@
       if (match) return { platform: "shopee", shop_id: match[1], item_id: match[2], url: url.href };
     }
     if (SHEIN.has(url.hostname)) {
-      const match = /-p-(\d+)\.html\/?$/i.exec(url.pathname);
-      if (match) return { platform: "shein", item_id: match[1], url: url.href };
+      const match = /-p-(\d+)(?:\.html)?\/?$/i.exec(url.pathname);
+      const queryId = /^\/(?:product|goods)(?:\/detail|\.html)?\/?$/i.test(url.pathname)
+        ? url.searchParams.get("goods_id") || url.searchParams.get("product_id") : "";
+      const itemId = match?.[1] || queryId;
+      if (/^\d+$/.test(itemId)) return { platform: "shein", item_id: itemId, url: url.href };
     }
     return null;
   }
@@ -155,7 +158,7 @@
     return { action: "waiting" };
   }
 
-  const core = { LOCAL_ORIGIN, productPage, sameProduct, reviewListResponse, pageIssue, findSection, findEntry, emptyReviews, pagination };
+  const core = { LOCAL_ORIGIN, productPage, sameProduct, reviewListResponse, pageIssue, visible, findSection, findEntry, emptyReviews, pagination };
   if (typeof module === "object" && module.exports) module.exports = core;
   else globalThis.LatAmReviews = core;
 })();

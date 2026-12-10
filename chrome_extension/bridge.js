@@ -6,6 +6,7 @@
   const BULK_STATUS_EVENT = "LATAM_COLLECTOR_BULK_STATUS_V1";
   const queue = globalThis.LatAmQueue;
   const reviews = globalThis.LatAmReviews;
+  const productCards = globalThis.LatAmProductCards;
   let pageStatus = null;
   let listReceipt = null;
   let listSequence = 0;
@@ -13,6 +14,8 @@
   const reviewReceipts = [];
   let reviewSequence = 0;
   let reviewIssue = "";
+  let publicObservation = null;
+  let scanTimer = 0;
   globalThis.LatAmReviewObserver = {
     get sequence() { return reviewSequence; },
     get receipts() { return reviewReceipts; },
@@ -61,9 +64,11 @@
     }
     let products = 0;
     let skipped = 0;
+    let result = null;
     try {
       const response = await chrome.runtime.sendMessage({ type: "LATAM_CAPTURE", data: { ...capture, page_url: pageUrl } });
       if (response?.ok) {
+        result = response.result;
         products = Number(response.result?.products) || 0;
         skipped = Number(response.result?.skipped_products) || 0;
         if (reviewReceipt) {
@@ -89,6 +94,60 @@
         detail: JSON.stringify({ captureId, products, skipped })
       }));
     }
+    return result;
+  }
+
+  function observationForTab() {
+    const entry = publicObservation;
+    if (entry?.href !== location.href) return null;
+    return { found: entry.accepted.size + entry.pending.size, added: entry.added, skipped: entry.skipped,
+      waiting: entry.pending.size, error: entry.retryAt > Date.now() };
+  }
+
+  function scheduleProductScan() {
+    if (!productCards || scanTimer) return;
+    scanTimer = setTimeout(() => {
+      scanTimer = 0;
+      scanProductsOnPage();
+    }, 1200);
+  }
+
+  async function scanProductsOnPage() {
+    const page = productCards.publicPage(location.href);
+    if (!page || !document.body) return;
+    if (publicObservation?.href !== location.href) {
+      publicObservation = { href: location.href, accepted: new Set(), pending: new Map(),
+        saving: false, retryAt: 0, added: 0, skipped: 0 };
+    }
+    const entry = publicObservation;
+    const status = readMainStatus();
+    if (!status || ["blocked", "running"].includes(status.status) ||
+        reviews.pageIssue(location.href, document.body.innerText)) return;
+    for (const [key, product] of productCards.scan(document, page)) {
+      if (!entry.accepted.has(key)) entry.pending.set(key, product);
+    }
+    if (entry.saving || entry.retryAt > Date.now() || !entry.pending.size) return;
+    const batch = [...entry.pending].slice(0, 100);
+    entry.saving = true;
+    const result = await forwardCapture({
+      source_url: page.url.origin + productCards.SOURCE,
+      page_url: productCards.sourcePage(page),
+      payload: productCards.payload(page.platform, batch.map(([, product]) => product))
+    });
+    entry.saving = false;
+    if (!result || result.products !== batch.length) {
+      entry.retryAt = Date.now() + 12000;
+      setTimeout(scheduleProductScan, 12000);
+      return;
+    }
+    entry.retryAt = 0;
+    entry.added += Number(result.new_products) || 0;
+    entry.skipped += Number(result.skipped_products) || 0;
+    for (const [key] of batch) {
+      entry.pending.delete(key);
+      entry.accepted.add(key);
+    }
+    if (entry.pending.size) scheduleProductScan();
   }
 
   function saveVisibleCards(receipt) {
@@ -136,6 +195,7 @@
         return;
       }
       chrome.runtime.sendMessage({ type: "LATAM_BULK_STATUS", data });
+      scheduleProductScan();
     } catch (_) {
       // Discard malformed progress events.
     }
@@ -144,7 +204,7 @@
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (message?.type === "LATAM_GET_SHEIN_STATUS") {
       const status = readMainStatus();
-      sendResponse({ ok: Boolean(status), status });
+      sendResponse({ ok: Boolean(status), status: status && { ...status, recognition: observationForTab() } });
       return false;
     }
     if (message?.type === "LATAM_GET_SHOPEE_STATUS") {
@@ -152,7 +212,7 @@
       if (status?.status === "idle" && queue.listingCards(document, location.href).items.length) {
         status = { platform: "shopee", status: "ready", message: "已识别公开商品卡片" };
       }
-      sendResponse({ ok: status !== null, status });
+      sendResponse({ ok: status !== null, status: status && { ...status, recognition: observationForTab() } });
       return false;
     }
     if (message?.type === "LATAM_QUEUE_STATUS") {
@@ -214,5 +274,19 @@
     sendResponse({ ok: true });
     return false;
   });
+
+  if (productCards) {
+    const startProductObserver = () => {
+      new MutationObserver(scheduleProductScan).observe(document.documentElement, {
+        childList: true, subtree: true, characterData: true, attributes: true,
+        attributeFilter: ["href", "src", "srcset", "data-src", "data-original", "alt", "title", "hidden", "aria-hidden"]
+      });
+      scheduleProductScan();
+    };
+    if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", startProductObserver, { once: true });
+    else startProductObserver();
+    window.addEventListener("popstate", scheduleProductScan);
+    window.addEventListener("pageshow", scheduleProductScan);
+  }
 })();
 

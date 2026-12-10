@@ -7,7 +7,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from app import database
-from app.discovery import record_sale
+from app.discovery import PAGE_PRODUCT_SOURCE, record_sale
 from app.main import app
 
 
@@ -117,3 +117,55 @@ class DiscoveryTests(TestCase):
         with database.connect() as db:
             record_sale(db, product["id"], stamp, 2, 0)
         self.assertEqual(self.catalog("growth"), [])
+
+    def test_automatic_capture_keeps_unique_shopee_items_and_richer_listing_data(self):
+        item = {"shopid": 12, "itemid": 441, "name": "Caneta", "price": 27}
+        capture = {
+            "source_url": "https://shopee.com.br" + PAGE_PRODUCT_SOURCE,
+            "page_url": "https://shopee.com.br/deals",
+            "payload": {"items": [item]},
+        }
+        result = self.client.post("/api/capture", json=capture)
+        self.assertEqual(result.json()["new_products"], 1)
+        [first] = self.catalog("recent")
+        self.assertEqual((first["listing_source"], first["price"]), ("browse", 27))
+
+        api_item = {**item, "price": 25, "historical_sold": 60, "monthly_sold": 6}
+        self.assertEqual(self.capture([api_item]).json()["updated_products"], 1)
+        capture["page_url"] = "https://shopee.com.br/shop/12"
+        capture["refresh_products"] = True
+        self.assertEqual(self.client.post("/api/capture", json=capture).json()["skipped_products"], 1)
+        [saved] = self.catalog("recent")
+        self.assertEqual((saved["id"], saved["price"], saved["historical_sold"], saved["monthly_sold"]),
+                         (first["id"], 25, 60, 6))
+        for url in ("https://br.shein.com/", "https://shopee.com.br/checkout", "https://shopee.com.br/%6cogin"):
+            self.assertEqual(self.client.post("/api/capture", json={**capture, "page_url": url}).status_code, 400)
+
+    def test_shein_card_and_detail_response_share_one_product_across_mall_id_changes(self):
+        site = "https://br.shein.com"
+        first = {
+            "source_url": site + PAGE_PRODUCT_SOURCE,
+            "page_url": site + "/whats-new",
+            "payload": {"data": {"products": [{"goods_id": "441", "goods_name": "Camisa", "sale_price": 39.5}]}}
+        }
+        self.assertEqual(self.client.post("/api/capture", json=first).json()["new_products"], 1)
+        [product] = self.catalog("recent")
+        self.client.patch(f"/api/products/{product['id']}", json={"note": "Keep", "is_favorite": True})
+        with database.connect() as db:
+            db.execute(
+                """INSERT INTO reviews(platform, item_id, shop_id, review_id, rating)
+                   VALUES ('shein', '441', 'shein', 'review-from-card', 4)"""
+            )
+        detail = {
+            "source_url": site + "/api/productinfo/productdetail/get",
+            "page_url": site + "/Camisa-p-441.html",
+            "payload": {"data": {"goods_id": "441", "goods_name": "Camisa", "sale_price": 35, "mall_code": "store-5",
+                                 "product_url": site + "/Camisa-p-441.html"}},
+        }
+        self.assertEqual(self.client.post("/api/capture", json=detail).json()["updated_products"], 1)
+        self.assertEqual(self.client.post("/api/capture", json=first).json()["skipped_products"], 1)
+        [after] = self.catalog("recent")
+        self.assertEqual((after["id"], after["price"], after["note"], after["is_favorite"], after["shop_id"]),
+                         (product["id"], 35, "Keep", 1, "store-5"))
+        reviews = self.client.get("/api/reviews", params={"product_id": after["id"], "all_years": True}).json()
+        self.assertEqual([review["review_id"] for review in reviews["items"]], ["review-from-card"])

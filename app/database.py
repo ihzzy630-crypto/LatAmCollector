@@ -72,6 +72,7 @@ def initialize() -> None:
                 collection_status TEXT NOT NULL DEFAULT 'existing',
                 first_seen_at TEXT,
                 listing_source TEXT NOT NULL DEFAULT '',
+                dom_only INTEGER NOT NULL DEFAULT 0,
                 last_changed_at TEXT,
                 imported_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 UNIQUE(platform, shop_id, item_id)
@@ -152,6 +153,7 @@ def initialize() -> None:
                 ON products(platform, category, price, historical_sold, created_at);
             CREATE INDEX IF NOT EXISTS idx_products_monthly
                 ON products(monthly_sold, rating, review_count);
+            CREATE INDEX IF NOT EXISTS idx_products_item ON products(platform, item_id);
             CREATE INDEX IF NOT EXISTS idx_reviews_date ON reviews(review_time);
             CREATE INDEX IF NOT EXISTS idx_reviews_product ON reviews(platform, shop_id, item_id, review_time);
             CREATE INDEX IF NOT EXISTS idx_capture_events_date ON capture_events(captured_at);
@@ -173,6 +175,7 @@ def initialize() -> None:
             "collection_status": "TEXT NOT NULL DEFAULT 'existing'",
             "first_seen_at": "TEXT",
             "listing_source": "TEXT NOT NULL DEFAULT ''",
+            "dom_only": "INTEGER NOT NULL DEFAULT 0",
             "last_changed_at": "TEXT",
         }
         for column, definition in migrations.items():

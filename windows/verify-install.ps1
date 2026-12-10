@@ -107,11 +107,14 @@ try {
         page_url = 'https://shopee.com.br/search?keyword=caneta&sortBy=ctime'
         payload = @{items = @(@{itemid = 441; shopid = 12; name = 'Caneta'; price = 3200000; historical_sold = 4})}
     } | ConvertTo-Json -Depth 5
-    $capture = Invoke-RestMethod -Uri "$url/api/capture" -Method Post -ContentType 'application/json' -Body $fixture
-    if ($capture.new_products -ne 1) { throw 'The installed app could not save the test product.' }
+    $visibleProduct = $fixture | ConvertFrom-Json
+    $visibleProduct.source_url = 'https://shopee.com.br/__latam_collector_dom__/products'
+    $visibleBody = $visibleProduct | ConvertTo-Json -Depth 5
+    $capture = Invoke-RestMethod -Uri "$url/api/capture" -Method Post -ContentType 'application/json' -Body $visibleBody
+    if ($capture.new_products -ne 1) { throw 'The installed app could not save the recognized product.' }
     $repeat = $fixture | ConvertFrom-Json
     $repeat.payload.items[0].historical_sold = 17
-    $skipped = Invoke-RestMethod -Uri "$url/api/capture" -Method Post -ContentType 'application/json' -Body ($repeat | ConvertTo-Json -Depth 5)
+    $skipped = Invoke-RestMethod -Uri "$url/api/capture" -Method Post -ContentType 'application/json' -Body $visibleBody
     if ($skipped.skipped_products -ne 1 -or $skipped.updated_products -ne 0) {
         throw 'The installed app did not skip a known product.'
     }

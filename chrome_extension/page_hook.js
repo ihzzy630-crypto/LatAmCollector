@@ -40,7 +40,6 @@
   let shopeeCheckpoint = null;
   let heldSearchList = null;
   let shopeeController = null;
-  const passiveSheinFingerprints = new Map();
   let domTimer = 0;
   let bulkRunId = 0;
   let bulkRunning = false;
@@ -404,117 +403,19 @@
     return String(element?.textContent || "").replace(/\s+/g, " ").trim();
   }
 
-  function sheinProductId(anchor, card) {
-    const attributes = [
-      anchor?.getAttribute("data-goods-id"), card?.getAttribute("data-goods-id"),
-      anchor?.getAttribute("data-product-id"), card?.getAttribute("data-product-id")
-    ];
-    for (const value of attributes) if (/^\d+$/.test(String(value || ""))) return String(value);
-    const href = String(anchor?.href || anchor?.getAttribute("href") || "");
-    const match = href.match(/-p-(\d+)(?:\.html|[/?#]|$)/i) || href.match(/[?&](?:goods_id|product_id)=(\d+)/i);
-    return match ? match[1] : "";
-  }
-
-  const SHEIN_PRODUCT_LINKS = 'a[href*="-p-"],a[href*="goods_id="],a[href*="product_id="],a[data-goods-id],a[data-product-id]';
-
-  function sheinCard(anchor, goodsId) {
-    let best = anchor;
-    let current = anchor;
-    for (let depth = 0; depth < 8 && current && current !== document.body; depth += 1) {
-      const cardId = current.getAttribute("data-goods-id") || current.getAttribute("data-product-id");
-      if (cardId && cardId !== goodsId) break;
-      const links = current.querySelectorAll(SHEIN_PRODUCT_LINKS);
-      if (Array.from(links).some(link => sheinProductId(link) !== goodsId)) break;
-      const text = textOf(current);
-      const hasPrice = /R\$\s*[0-9]/i.test(text);
-      if (hasPrice) best = current;
-      if (current.matches('[data-goods-id],[data-product-id],li') && current !== anchor) return current;
-      if (hasPrice && /vendid[oa]s?/i.test(text)) return current;
-      if (current.matches('[class~="product-card" i],[class~="product-item" i],[class~="goods-item" i]')) return current;
-      current = current.parentElement;
-    }
-    return best;
-  }
-
-  function firstText(root, selectors) {
-    for (const selector of selectors) {
-      const value = textOf(root?.querySelector(selector));
-      if (value) return value;
-    }
-    return "";
-  }
+  const SHEIN_PRODUCT_LINKS = 'a[href*="-p-"],a[href*="goods_id="],a[href*="product_id="]';
 
   function scanSheinProducts() {
-    if (platformFromUrl(location.href) !== "shein" || sheinPageIssue()) return [];
-    const links = document.querySelectorAll(SHEIN_PRODUCT_LINKS);
-    const found = new Map();
-    const category = firstText(document, ["h1", '[class*="category-title" i]']) || document.title;
-    for (const anchor of links) {
-      const goodsId = sheinProductId(anchor, anchor.closest("[data-goods-id],[data-product-id]"));
-      if (!goodsId || found.has(goodsId)) continue;
-      const card = sheinCard(anchor, goodsId);
-      const cardText = textOf(card).slice(0, 5000);
-      const image = card?.querySelector("img") || anchor.querySelector("img");
-      const title = anchor.getAttribute("title") || firstText(card, [
-        '[data-goods-name]', '[class*="goods-title" i]', '[class*="product-title" i]', '[class*="item-title" i]'
-      ]) || image?.alt || "未命名商品";
-      const priceText = firstText(card, [
-        '[class*="sale-price" i]', '[class*="product-price" i]', '[class*="goods-price" i]', '[class*="price" i]'
-      ]);
-      const priceMatch = (priceText || cardText).match(/R\$\s*[0-9][0-9.]*,[0-9]{2}|R\$\s*[0-9]+(?:[.,][0-9]{1,2})?/i);
-      const soldMatch = cardText.match(/[0-9][0-9.,]*\s*(?:k|mil|mi|m)?\+?\s*vendid[oa]s?/i);
-      const ratingMatch = cardText.match(/([0-5](?:[.,][0-9]{1,2}))\s*(?:\/\s*5|★|estrel)/i);
-      const shopName = firstText(card, ['[class*="store-name" i]', '[class*="brand-name" i]', '[class*="mall-name" i]']);
-      const rawImage = image?.currentSrc || image?.src || image?.getAttribute("data-src") || image?.getAttribute("data-original") || "";
-      let productUrl = "";
-      try { productUrl = new URL(anchor.href || anchor.getAttribute("href"), location.href).href; } catch (_) {}
-      found.set(goodsId, {
-        goods_id: goodsId,
-        goods_name: String(title).trim().slice(0, 1000),
-        sale_price_text: priceMatch?.[0] || "",
-        sold_num_text: soldMatch?.[0] || "",
-        comment_rank_average: ratingMatch?.[1]?.replace(",", ".") || "",
-        category_name: category.slice(0, 300),
-        mall_name: shopName.slice(0, 300),
-        product_url: productUrl,
-        goods_img: rawImage
-      });
-    }
-    return [...found.values()];
+    const cards = globalThis.LatAmProductCards;
+    const page = cards.publicPage(location.href);
+    if (page?.platform !== "shein" || sheinPageIssue()) return [];
+    return [...cards.scan(document, page, false).values()];
   }
 
   function publishSheinDom(products) {
     if (!products.length) return;
     const source = new URL("/__latam_collector_dom__/product-list", location.origin);
-    source.searchParams.set("page", location.pathname);
-    publish(source.href, {
-      latam_collector: { platform: "shein", kind: "products", source: "page_dom", version: 1 },
-      data: { products }
-    });
-  }
-
-  function sheinFingerprint(item) {
-    return JSON.stringify([item.goods_name, item.sale_price_text, item.sold_num_text,
-      item.comment_rank_average, item.product_url, item.goods_img, item.mall_name, item.category_name]);
-  }
-
-  function passiveSheinCapture() {
-    if (bulkRunning || sheinPageIssue()) return;
-    const job = readSheinJob();
-    if ((job?.running || job?.waitingForVerification) && job.sourceKey === sheinSourceKey()) return;
-    const products = scanSheinProducts();
-    const changed = products.filter((item) => {
-      const fingerprint = sheinFingerprint(item);
-      if (passiveSheinFingerprints.get(item.goods_id) === fingerprint) return false;
-      passiveSheinFingerprints.set(item.goods_id, fingerprint);
-      return true;
-    });
-    if (!changed.length) return;
-    publishSheinDom(changed);
-    emitBulkStatus("ready", {
-      platform: "shein", page: 0, captured: 0, nextOffset: 0,
-      sourceKey: sheinSourceKey(), message: `已识别当前 SHEIN 页面 ${products.length} 件商品`
-    });
+    publish(source.href, globalThis.LatAmProductCards.payload("shein", products));
   }
 
   async function runShopeeBulk(command) {
@@ -735,7 +636,6 @@
         const products = await scrollSheinPage(job, currentRunId);
         if (!bulkRunning || currentRunId !== bulkRunId) return;
         const seen = new Set(job.seenIds);
-        for (const item of products) passiveSheinFingerprints.set(item.goods_id, sheinFingerprint(item));
         const fresh = products.filter((item) => !seen.has(item.goods_id)).slice(0, job.maxItems - seen.size);
         if (fresh.length) {
           publishSheinDom(fresh);
@@ -831,8 +731,9 @@
           if (issue) stopShopee(issue);
         }
         const status = platformFromUrl(location.href) === "shopee" ? shopeeStatusForTab() : bulkProgress;
-        if (platformFromUrl(location.href) === "shein" && sheinPageIssue() === "challenge") {
-          dispatchBulkStatus({ ...status, platform: "shein", status: "blocked", message: sheinIssueMessage("challenge"), snapshot: true });
+        const issue = platformFromUrl(location.href) === "shein" && sheinPageIssue();
+        if (issue) {
+          dispatchBulkStatus({ ...status, platform: "shein", status: "blocked", message: sheinIssueMessage(issue), snapshot: true });
         } else {
           dispatchBulkStatus({ ...status, snapshot: true });
         }
@@ -953,7 +854,6 @@
         runSheinBulk({ resume: true, maxItems: job.maxItems });
         return;
       }
-      passiveSheinCapture();
     };
     const schedule = () => {
       if (domTimer) return;

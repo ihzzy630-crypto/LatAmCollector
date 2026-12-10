@@ -89,10 +89,12 @@ def review_target(db: sqlite3.Connection, source_url: str, page_url: str, payloa
             return None
         return ReviewTarget(platform, shop_id, item_id, bool(request_shop and request_item))
 
-    match = re.search(r"-p-(\d+)\.html/?$", page.path, re.I)
-    if not match:
+    match = re.search(r"-p-(\d+)(?:\.html)?/?$", page.path, re.I)
+    item_id = match[1] if match else ""
+    if not item_id and re.fullmatch(r"/(?:product|goods)(?:/detail|\.html)?/?", page.path, re.I):
+        item_id = _identifier(parse_qs(page.query, keep_blank_values=True), ("goods_id", "product_id"))
+    if not re.fullmatch(r"\d+", item_id):
         return None
-    item_id = match[1]
     request_item = _identifier(query, ("goods_id", "goodsId", "product_id", "productId"))
     data = payload.get("data")
     if isinstance(data, dict) and not request_item:

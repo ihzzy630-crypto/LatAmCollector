@@ -199,7 +199,7 @@ def parse_shopee_products(payload: dict[str, Any]) -> list[dict[str, Any]]:
                 "title": title,
                 "category": category,
                 "category_origin": category_origin,
-                "price": shopee_money(raw_price),
+                "price": round(_number(data["price_brl"]), 2) if "price_brl" in data else shopee_money(raw_price),
                 "historical_sold": historical,
                 "monthly_sold": monthly,
                 "historical_sold_text": historical_text,

@@ -18,7 +18,7 @@ const subtitles = {
   sources: "巴西站采集助手"
 };
 const categorySource = { platform: "平台品类", title: "按商品标题分类", legacy: "历史品类", manual: "手动分类", unknown: "待整理" };
-const listingSources = { category: "分类采集", search: "关键词搜索", newest: "最新上架排序" };
+const listingSources = { category: "分类采集", search: "关键词搜索", newest: "最新上架排序", browse: "浏览识别" };
 const collectionLabels = { new: "全新采集", existing: "已采集过" };
 const discoveryViews = {
   all: "显示整个本地商品库。可继续按价格、销量和品类筛选。",

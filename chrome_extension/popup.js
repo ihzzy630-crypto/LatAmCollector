@@ -57,7 +57,7 @@ function renderBulk(status) {
   bar.style.width = Math.min(100, target ? captured / target * 100 : 0) + "%";
 
   const labels = {
-    idle: status?.message || "请先打开商品分类页或搜索结果页",
+    idle: status?.recognition?.found ? "继续浏览即可自动保存本页新出现的商品。" : status?.message || "请先打开商品分类页或搜索结果页",
     ready: status?.message || "已识别当前商品列表",
     running: `第 ${Number(status?.page || 0)} 批 · 已读取 ${captured}${total ? " / " + total : ""} 件`,
     done: status?.message || `已完成，共读取 ${captured} 件`,
@@ -147,7 +147,16 @@ async function refresh() {
     else if (tabStatus.mode === "category_page") pageMessage = "已识别分类列表";
     else pageMessage = "已连接";
   }
+  if (tabStatus?.status === "blocked") pageMessage = "采集已暂停";
+  else if (tabStatus?.recognition?.found) pageMessage = "已识别商品";
   setStatus("page", pageMessage, pageReady && tabStatus?.status !== "blocked");
+  const recognition = tabStatus?.recognition;
+  document.getElementById("recognition-row").hidden = !recognition?.found || tabStatus.status === "blocked";
+  if (recognition?.found) {
+    const progress = recognition.waiting ? " · 待入库 " + recognition.waiting :
+      recognition.skipped ? " · 已有 " + recognition.skipped : "";
+    setStatus("recognition", `${recognition.found} 件 · 新增 ${recognition.added}${progress}`, !recognition.error);
+  }
 
   document.getElementById("captures").textContent = state.captureCount;
   document.getElementById("products").textContent = local.stats?.products ?? state.productCount;

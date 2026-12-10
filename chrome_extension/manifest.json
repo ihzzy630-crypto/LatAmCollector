@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Leida 助手",
-  "version": "0.10.6",
-  "description": "将 Shopee 和 SHEIN 巴西站的公开商品及评论保存到本地 Leida。",
+  "version": "0.10.7",
+  "description": "浏览 Shopee 和 SHEIN 巴西站时自动识别公开商品，保存到本地 Leida。",
   "permissions": ["storage", "tabs"],
   "host_permissions": [
     "https://shopee.com.br/*",
@@ -21,13 +21,13 @@
   "content_scripts": [
     {
       "matches": ["https://shopee.com.br/*", "https://*.shopee.com.br/*", "https://br.shein.com/*", "https://*.br.shein.com/*"],
-      "js": ["page_hook.js"],
+      "js": ["review_core.js", "product_cards.js", "page_hook.js"],
       "run_at": "document_start",
       "world": "MAIN"
     },
     {
       "matches": ["https://shopee.com.br/*", "https://*.shopee.com.br/*", "https://br.shein.com/*", "https://*.br.shein.com/*"],
-      "js": ["queue_core.js", "review_core.js", "bridge.js", "review_driver.js"],
+      "js": ["queue_core.js", "review_core.js", "product_cards.js", "bridge.js", "review_driver.js"],
       "run_at": "document_start"
     },
     {
