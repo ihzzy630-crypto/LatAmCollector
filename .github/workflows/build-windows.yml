@@ -1,131 +1,47 @@
 name: Build Windows EXE
 
-on:
-  workflow_dispatch:
-    inputs:
-      publish_release:
-        description: Publish the verified installer to GitHub Releases
-        type: boolean
-        default: false
-      preview:
-        description: Publish a preview without changing the latest release
-        type: boolean
-        default: true
-  push:
-    branches: [main]
+on: workflow_dispatch
 
 jobs:
-  build:
-    runs-on: windows-2025
-    permissions:
-      contents: read
-      id-token: write
-      attestations: write
-    steps:
-      - name: Checkout source
-        uses: actions/checkout@v4
-
-      - name: Validate Windows installer syntax
-        shell: powershell
-        run: |
-          $tokens = $null
-          $errors = $null
-          foreach ($file in @('install_windows.ps1', 'windows/build-setup.ps1', 'windows/verify-install.ps1')) {
-            [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file), [ref]$tokens, [ref]$errors) | Out-Null
-            if ($errors.Count -gt 0) { throw ($errors -join [Environment]::NewLine) }
-          }
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-          architecture: x64
-          cache: pip
-
-      - name: Install dependencies
-        run: python -m pip install -r requirements.txt
-
-      - name: Prepare offline translation models
-        run: python -m windows.prepare_review_models build/review_models
-
-      - name: Build executable
-        run: pyinstaller --noconfirm --clean --onefile --windowed --name LatAmCollector --collect-binaries ctranslate2 --add-data "static;static" --add-data "chrome_extension;chrome_extension" launcher.py
-
-      - name: Build Windows installer
-        shell: powershell
-        run: .\windows\build-setup.ps1
-
-      - name: Verify clean installation, reinstallation and upgrade
-        shell: powershell
-        run: |
-          $setup = (Resolve-Path dist/Leida.exe).Path
-          $previous = Join-Path $env:RUNNER_TEMP 'LatAmCollector-Setup-0.10.2-x64.exe'
-          $source = 'https://github.com/ihzzy630-crypto/LatAmCollector/releases/download/windows-v0.10.2-preview/LatAmCollector-Setup-0.10.2-x64.exe'
-          & curl.exe --fail --location --retry 2 --silent --show-error --output $previous $source
-          if ($LASTEXITCODE -ne 0 -or
-              (Get-FileHash -LiteralPath $previous -Algorithm SHA256).Hash -ne '4c0dc611cdfac191e9590f28afe249336367e09746c2c188b112d8d9beede1ff') {
-            throw 'The previous Windows installer failed download or SHA-256 verification.'
-          }
-          & .\windows\verify-install.ps1 -SetupFile $setup -PreviousSetupFile $previous
-
-      - name: Attest the verified Windows installer
-        uses: actions/attest-build-provenance@v3
-        with:
-          subject-path: dist/Leida.exe
-
-      - name: Upload Windows installer
-        uses: actions/upload-artifact@v4
-        with:
-          name: Leida-Setup
-          path: dist/Leida.exe
-          if-no-files-found: error
-
-      - name: Upload standalone executable
-        uses: actions/upload-artifact@v4
-        with:
-          name: Leida-Program
-          path: dist/LatAmCollector.exe
-          if-no-files-found: error
-
   publish:
-    if: github.event_name == 'workflow_dispatch' && inputs.publish_release && github.ref == 'refs/heads/main'
-    needs: build
     runs-on: ubuntu-latest
     permissions:
+      actions: read
+      attestations: read
       contents: write
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Preserve the upgrade script template
+        run: cp windows/Leida-Upgrade.ps1 "$RUNNER_TEMP/Leida-Upgrade.ps1"
+      - uses: actions/checkout@v4
+        with:
+          ref: c5b52b68240acae2ec4c23f74c3f096488d2bb23
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           name: Leida-Setup
+          run-id: 48751482332
+          github-token: ${{ github.token }}
           path: dist
-      - name: Publish verified installer
+      - name: Publish tested Windows package
         env:
           GH_TOKEN: ${{ github.token }}
-          PREVIEW: ${{ inputs.preview }}
+          SOURCE_SHA: c5b52b68240acae2ec4c23f74c3f096488d2bb23
         run: |
-          test -f dist/Leida.exe
-          version="$(jq -er .version chrome_extension/manifest.json)"
-          helper="dist/Leida.zip"
-          zip -q -X -r "$helper" chrome_extension
-          unzip -tq "$helper"
-          (cd dist && sha256sum Leida.exe Leida.zip) > dist/SHA256SUMS.txt
-          release_tag="windows-v$version"
-          release_title="Leida v$version"
-          notes=windows/Windows-Guide.txt
-          options=()
-          if [[ "$PREVIEW" == true ]]; then
-            release_tag="$release_tag-preview"
-            release_title="$release_title 测试版"
-            options+=(--prerelease)
-            notes="$(mktemp)"
-            (
-              printf '%s\n\n' '部署测试包提供 SHA-256 校验和和 GitHub 构建证明。Windows Authenticode 签名需要发布者的代码签名证书。'
-              cat windows/Windows-Guide.txt
-            ) > "$notes"
-          fi
-          gh release create "$release_tag" dist/Leida.exe "$helper#Leida 助手" dist/SHA256SUMS.txt "${options[@]}" \
-            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "$release_title" --notes-file "$notes"
+          test "$(gh run view 48751482332 --json headSha,conclusion --jq '.headSha + " " + .conclusion')" = "$SOURCE_SHA success"
+          gh attestation verify dist/Leida.exe --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/build-windows.yml" \
+            --source-ref refs/heads/main --source-digest "$SOURCE_SHA"
+          zip -q -X -r dist/Leida.zip chrome_extension
+          unzip -tq dist/Leida.zip
+          installer_hash="$(sha256sum dist/Leida.exe | cut -d' ' -f1)"
+          sed "s/__INSTALLER_SHA256__/$installer_hash/" "$RUNNER_TEMP/Leida-Upgrade.ps1" > dist/Leida-Upgrade.ps1
+          (cd dist && sha256sum Leida.exe Leida.zip Leida-Upgrade.ps1) > dist/SHA256SUMS.txt
+          notes=$(mktemp)
+          printf '%s\n\n' '部署测试包提供 SHA-256 校验和和 GitHub 构建证明。Windows Authenticode 签名需要发布者的代码签名证书。' > "$notes"
+          cat windows/Windows-Guide.txt >> "$notes"
+          gh release create windows-v0.10.14-preview dist/Leida.exe 'dist/Leida.zip#Leida 助手' dist/Leida-Upgrade.ps1 dist/SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" --target "$SOURCE_SHA" \
+            --title 'Leida v0.10.14 测试版' --notes-file "$notes" --prerelease
