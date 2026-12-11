@@ -21,11 +21,10 @@ from urllib.parse import urlparse
 
 import uvicorn
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from openpyxl import Workbook
 
-from . import review_translation
+from . import image_cache, review_translation
 from .categories import CATEGORY_GROUPS, CATEGORY_ORIGIN_RANK, CATEGORIES, classify_stored_product
 from .collection_categories import (
     attach_collection_paths, collection_facets, collection_path, remember_category_context, save_collection_path,
@@ -45,7 +44,7 @@ from .review_capture import reconcile_review_identity, review_target
 PLATFORM_HOST = "127.0.0.1"
 PLATFORM_PORT = 8765
 PLATFORM_URL = f"http://{PLATFORM_HOST}:{PLATFORM_PORT}"
-APP_VERSION = "0.10.15"
+APP_VERSION = "0.10.16"
 
 
 def resource_path(relative: str) -> Path:
@@ -262,12 +261,11 @@ def product_age_days(created_at: Any) -> int | None:
         return None
 
 
-def enrich_product(item: dict[str, Any]) -> dict[str, Any]:
-    monthly = max(0, int(item.get("monthly_sold") or 0))
-    historical = max(0, int(item.get("historical_sold") or 0))
-    rating = max(0.0, float(item.get("rating") or 0))
-    age_days = product_age_days(item.get("created_at"))
-    item["listed_at_brazil"] = listing_time(item.get("created_at"))
+def product_score(monthly: int, historical: int, rating: float, created_at: Any, price: float) -> float:
+    monthly = max(0, int(monthly or 0))
+    historical = max(0, int(historical or 0))
+    rating = max(0.0, float(rating or 0))
+    age_days = product_age_days(created_at)
     demand = min(35.0, math.log10(monthly + 1) * 11.66)
     proof = min(15.0, math.log10(historical + 1) * 3.0)
     rating_score = min(20.0, max(0.0, (rating - 3.0) * 10.0))
@@ -279,9 +277,17 @@ def enrich_product(item: dict[str, Any]) -> dict[str, Any]:
         recency = 12.0
     else:
         recency = 6.0
-    price = float(item.get("price") or 0)
+    price = float(price or 0)
     price_fit = 10.0 if 32 <= price <= 300 else 5.0 if price > 0 else 0.0
-    item["opportunity_score"] = round(min(100.0, demand + proof + rating_score + recency + price_fit), 1)
+    return round(min(100.0, demand + proof + rating_score + recency + price_fit), 1)
+
+
+def enrich_product(item: dict[str, Any]) -> dict[str, Any]:
+    monthly = max(0, int(item.get("monthly_sold") or 0))
+    historical = max(0, int(item.get("historical_sold") or 0))
+    age_days = product_age_days(item.get("created_at"))
+    item["listed_at_brazil"] = listing_time(item.get("created_at"))
+    item["opportunity_score"] = product_score(monthly, historical, item.get("rating"), item.get("created_at"), item.get("price"))
     item["age_days"] = age_days
     if monthly >= 1000 and age_days is not None and age_days <= 730:
         item["lifecycle"] = "新品热卖"
@@ -336,6 +342,7 @@ def products(
     page_size: int = 50,
     compact: bool = False,
     include_facets: bool = True,
+    include_collection_paths: bool = True,
 ):
     page = max(page, 1)
     page_size = min(max(page_size, 1), 200)
@@ -375,7 +382,8 @@ def products(
     with connect() as db:
         db.execute("BEGIN")
         if include_facets:
-            paths = collection_facets(db, catalog, collection_where, collection_values)
+            if include_collection_paths:
+                paths = collection_facets(db, catalog, collection_where, collection_values)
             listings = db.execute(
                 f"""SELECT substr(listing_time(created_at), 1, 7) AS month, COUNT(*) AS count
                     FROM {catalog} WHERE {listing_where} GROUP BY month ORDER BY month DESC""",
@@ -383,26 +391,29 @@ def products(
             )
             facets = {
                 "category_groups": CATEGORY_GROUPS, "category_counts": category_counts(db, facet_where, facet_values, catalog),
-                "listing_months": [dict(row) for row in listings], "collection_paths": paths,
+                "listing_months": [dict(row) for row in listings],
             }
+            if include_collection_paths:
+                facets["collection_paths"] = paths
         total = db.execute(f"SELECT COUNT(*) FROM {catalog} WHERE {where}", values).fetchone()[0]
         page = min(page, max(1, (total + page_size - 1) // page_size))
         if sort_by == "opportunity":
-            all_rows = [enrich_product(dict(row)) for row in db.execute(f"SELECT {columns} FROM {catalog} WHERE {where}", values)]
-            all_rows.sort(key=lambda row: (row["opportunity_score"], row["monthly_sold"], row["id"]), reverse=direction == "DESC")
-            items = all_rows[(page - 1) * page_size:page * page_size]
+            db.create_function("product_score", 5, product_score)
+            order = f"product_score(monthly_sold,historical_sold,rating,created_at,price) {direction}, monthly_sold {direction}, id {direction}"
         else:
             if sort_by == "discovery_growth" and discovery == "growth":
                 order = f"growth_estimated ASC, growth_delta {direction}, growth_observed_at DESC"
             else:
                 order_column = sort_columns.get(sort_by, "monthly_sold")
                 order = f"{order_column} {direction}"
-            rows = db.execute(
-                f"SELECT {columns} FROM {catalog} WHERE {where} ORDER BY {order}, id DESC LIMIT ? OFFSET ?",
-                values + [page_size, (page - 1) * page_size],
-            ).fetchall()
-            items = [enrich_product(dict(row)) for row in rows]
-        attach_collection_paths(db, items, collection_parent, collection_child, paths)
+            order += ", id DESC"
+        rows = db.execute(
+            f"SELECT {columns} FROM {catalog} WHERE {where} ORDER BY {order} LIMIT ? OFFSET ?",
+            values + [page_size, (page - 1) * page_size],
+        ).fetchall()
+        items = [enrich_product(dict(row)) for row in rows]
+        if include_collection_paths:
+            attach_collection_paths(db, items, collection_parent, collection_child, paths)
         if not compact:
             attach_product_trends(db, items)
     return {"total": total, "page": page, "page_size": page_size, "items": items, **facets}
@@ -447,6 +458,30 @@ def product_detail(product_id: int):
     if row is None:
         raise HTTPException(404, "商品不存在")
     return dict(row)
+
+
+@app.get("/api/products/{product_id}/image")
+def product_thumbnail(product_id: int, request: Request, size: int = 480):
+    if size not in (160, 480):
+        raise HTTPException(422, "Unsupported thumbnail size")
+    with connect() as db:
+        row = db.execute("SELECT image_url FROM products WHERE id=?", (product_id,)).fetchone()
+    if row is None or not row[0]:
+        raise HTTPException(404, "商品图片不存在")
+    url = row[0]
+    if not image_cache.supported_url(url):
+        if urlparse(url).scheme not in ("https", "http"):
+            raise HTTPException(404, "商品图片不可用")
+        return RedirectResponse(url, headers={"Cache-Control": "no-store"})
+    etag = '"' + image_cache.cache_key(url, size) + '"'
+    headers = {"Cache-Control": "private, max-age=31536000, immutable", "ETag": etag}
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers=headers)
+    try:
+        content = image_cache.thumbnail(url, size)
+    except (OSError, ValueError):
+        return RedirectResponse(url, headers={"Cache-Control": "no-store"})
+    return Response(content, media_type="image/webp", headers=headers)
 
 
 @app.get("/api/products/{product_id}/price-history")
@@ -597,22 +632,29 @@ def review_query(
 @app.get("/api/review-products")
 def review_products(page: int = 1, q: str = ""):
     page_size = 30
-    pattern = f"%{q.strip()}%"
+    query = q.strip()
+    where = "p.title LIKE ? OR p.shop_name LIKE ?" if query else "1=1"
+    values = [f"%{query}%"] * 2 if query else []
     with connect() as db:
         db.execute("BEGIN")
         total = db.execute(
-            "SELECT COUNT(*) FROM products WHERE title LIKE ? OR shop_name LIKE ?", (pattern, pattern),
+            "SELECT COUNT(*) FROM products p WHERE " + where, values,
         ).fetchone()[0]
         pages = max(1, (total + page_size - 1) // page_size)
         page = max(1, min(page, pages))
         items = db.execute(
-            """SELECT p.id, p.title, p.platform, p.image_url, (
-                   SELECT COUNT(*) FROM reviews r
-                   WHERE r.platform=p.platform AND r.shop_id=p.shop_id AND r.item_id=p.item_id
-               ) AS local_review_count
-               FROM products p WHERE p.title LIKE ? OR p.shop_name LIKE ?
-               ORDER BY local_review_count DESC, p.id DESC LIMIT ? OFFSET ?""",
-            (pattern, pattern, page_size, (page - 1) * page_size),
+            f"""SELECT p.id, p.title, p.platform, p.image_url, selected.local_review_count
+                FROM (
+                    SELECT p.id, COALESCE(r.count, 0) AS local_review_count
+                    FROM products p LEFT JOIN (
+                        SELECT platform, shop_id, item_id, COUNT(*) AS count FROM reviews
+                        GROUP BY platform, shop_id, item_id
+                    ) r ON r.platform=p.platform AND r.shop_id=p.shop_id AND r.item_id=p.item_id
+                    WHERE {where}
+                    ORDER BY local_review_count DESC, p.id DESC LIMIT ? OFFSET ?
+                ) selected JOIN products p ON p.id=selected.id
+                ORDER BY selected.local_review_count DESC, p.id DESC""",
+            values + [page_size, (page - 1) * page_size],
         ).fetchall()
     return {"items": [dict(item) for item in items], "page": page, "pages": pages, "total": total}
 
@@ -1108,6 +1150,8 @@ def export_xlsx(kind: str):
     if kind not in {"products", "reviews"}:
         raise HTTPException(404)
     columns, rows = export_rows(kind)
+    from openpyxl import Workbook
+
     wb = Workbook()
     ws = wb.active
     ws.title = "商品" if kind == "products" else "评论"

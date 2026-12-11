@@ -1,9 +1,11 @@
 from datetime import date, datetime, timedelta, timezone
+from functools import lru_cache
 
 
 BRAZIL_TIME = timezone(timedelta(hours=-3))
 
 
+@lru_cache(maxsize=16384)
 def listing_time(value: str | None) -> str | None:
     """Return the platform's listing date or date and time in Brasília time."""
     if not value:

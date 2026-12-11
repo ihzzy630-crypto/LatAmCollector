@@ -66,3 +66,24 @@ class ReviewScopeTests(unittest.TestCase):
                 self.assertEqual(self.client.get(route, params=params).json()["total"], 0)
                 filtered = self.client.get(route, params={**params, "all_years": True}).json()
                 self.assertEqual(filtered["total"], 1)
+
+    def test_compact_radar_skips_unused_collection_paths_and_keeps_score_order(self):
+        from app.main import enrich_product
+
+        with database.connect() as db:
+            db.executemany(
+                """INSERT INTO products(platform,item_id,shop_id,title,price,monthly_sold,historical_sold,rating,created_at)
+                   VALUES('shopee',?,'test',?,?,?,?,?,?)""",
+                [(str(index), f"Product {index}", 10 + index, index % 11 * 70, index * 60,
+                  3 + index % 3, "2026-01-01") for index in range(100)],
+            )
+            expected = [enrich_product(dict(row)) for row in db.execute("SELECT * FROM products")]
+        for direction in ("asc", "desc"):
+            ordered = sorted(expected, key=lambda item: (item["opportunity_score"], item["monthly_sold"], item["id"]), reverse=direction == "desc")
+            params = {"compact": True, "include_collection_paths": False, "sort_by": "opportunity", "sort_dir": direction, "page_size": 30}
+            first = self.client.get("/api/products", params=params).json()
+            second = self.client.get("/api/products", params={**params, "page": 2}).json()
+            self.assertEqual([item["id"] for item in first["items"] + second["items"]], [item["id"] for item in ordered[:60]])
+            self.assertNotIn("collection_paths", first)
+            self.assertIn("category_counts", first)
+            self.assertIn("listing_months", first)

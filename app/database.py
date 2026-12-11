@@ -31,7 +31,6 @@ def connect():
         "review_has_keyword", 2, lambda comment, keyword: keyword in review_terms(comment or ""), deterministic=True,
     )
     conn.execute("PRAGMA foreign_keys = ON")
-    conn.execute("PRAGMA journal_mode = WAL")
     try:
         yield conn
         conn.commit()
@@ -41,6 +40,7 @@ def connect():
 
 def initialize() -> None:
     with connect() as db:
+        db.execute("PRAGMA journal_mode = WAL")
         db.executescript(
             """
             CREATE TABLE IF NOT EXISTS products (

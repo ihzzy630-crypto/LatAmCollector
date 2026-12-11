@@ -35,7 +35,6 @@ const products = {
   page: 1, pages: 1, items: [], request: 0, categoryGroups: [], entry: "", discovery: "",
   pageSize: 50, facetKey: "", controller: null,
   listingGroups: [], listingPeriods: new Set(), pendingPeriods: new Set(),
-  collectionPaths: [], collectionPathIndex: new Map(),
   view: "cards"
 };
 const reviews = { page: 1, pages: 1, scope: "", request: 0, keyword: null };
@@ -97,9 +96,12 @@ function emptyState(message, details = "", action = "") {
   return `<div class="empty"><strong>${escapeHtml(message)}</strong>${details ? `<p>${escapeHtml(details)}</p>` : ""}${action}</div>`;
 }
 
-function productImage(product, classes = "", target = webUrl(product.product_url)) {
+function productImage(product, classes = "", target = webUrl(product.product_url), priority = false) {
   const src = webUrl(product.image_url);
-  const image = src ? `<img src="${escapeHtml(src)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">` : "";
+  const size = classes.includes("thumb") ? 160 : 480;
+  const thumbnail = product.id ? `/api/products/${product.id}/image?size=${size}&v=${encodeURIComponent(src)}` : src;
+  const image = src ? `<img src="${escapeHtml(thumbnail)}" data-original="${escapeHtml(src)}" alt="" width="${size}" height="${size}"
+      loading="${priority ? "eager" : "lazy"}" fetchpriority="${priority ? "high" : "auto"}" decoding="async" referrerpolicy="no-referrer">` : "";
   const fallback = `<span class="image-fallback"${src ? " hidden" : ""}>${src ? "图片不可用" : "暂无图片"}</span>`;
   return target
     ? `<a class="product-image ${classes}" href="${escapeHtml(target)}" target="_blank" rel="noreferrer" aria-label="打开原商品 ${escapeHtml(product.title)}">${image}${fallback}</a>`
@@ -109,6 +111,12 @@ function productImage(product, classes = "", target = webUrl(product.product_url
 document.addEventListener("error", event => {
   const image = event.target;
   if (!image.matches?.(".product-image img")) return;
+  if (image.dataset.original) {
+    const original = image.dataset.original;
+    delete image.dataset.original;
+    image.src = original;
+    return;
+  }
   image.hidden = true;
   image.nextElementSibling.hidden = false;
 }, true);
@@ -262,7 +270,7 @@ function productParams(page) {
   const filterIds = ["q", "platform", "category", "min-price", "max-price", "sales-metric", "sales-quality", "min-sales",
     "min-rating", "min-reviews", "location", "favorite", "image-state", "collection-status",
     "sort-by"];
-  const params = new URLSearchParams({ page, page_size: products.pageSize, compact: "true" });
+  const params = new URLSearchParams({ page, page_size: products.pageSize, compact: "true", include_collection_paths: "false" });
   for (const id of filterIds) params.set(id.replaceAll("-", "_"), readField(id));
   params.set("listing_periods", [...products.listingPeriods].sort().join(","));
   if (products.discovery) params.set("discovery", products.discovery);
@@ -485,15 +493,6 @@ function growthEvidence(product) {
     : `<span class="delta up" title="${period}">+${number(product.growth_delta)}</span><span class="cell-detail">${from} → ${to}</span>`;
 }
 
-function collectionPath(product) {
-  if (product.collection_path) return product.collection_path.join(" › ");
-  const [parentKey, childKey] = product.collection_path_keys || [];
-  const parent = products.collectionPathIndex.get(parentKey);
-  if (!parent) return "";
-  const child = parent.children.find(entry => entry.key === childKey);
-  return child ? parent.label + " › " + child.label : parent.label;
-}
-
 function estimatedTurnover(product, metric) {
   const amount = Number(product.price) * Number(product[metric + "_sold"]);
   return Number.isFinite(amount) && amount > 0 ? "R$ " + amount.toLocaleString("pt-BR", {
@@ -553,11 +552,11 @@ function drawProductTrend(canvas, trend) {
   context.fill();
 }
 
-function productCard(product) {
+function productCard(product, index) {
   const shop = escapeHtml(product.shop_name || "店铺未知");
   return `<article class="panel product-card">
     <div class="image-stage">
-      ${productImage(product)}
+      ${productImage(product, "", webUrl(product.product_url), index === 0)}
       <div class="image-overlay">${platformTag(product.platform)}${favoriteButton(product)}</div>
     </div>
     <div class="card-content">
@@ -583,7 +582,6 @@ async function showProductQuickDetails(product) {
   const dialog = byId("product-quick-details");
   const body = byId("product-quick-details-body");
   const request = ++productDetailsRequest;
-  const path = collectionPath(product);
   activeProductDetails = product;
   body.innerHTML = `
     ${productTitle(product, true)}
@@ -593,7 +591,6 @@ async function showProductQuickDetails(product) {
     <dl class="card-facts">
       <div><dt>商品 ID</dt><dd>${escapeHtml(product.item_id)}</dd></div>
       <div><dt>上架时间</dt><dd>${escapeHtml(listingLabel(product))}</dd></div>
-      ${path ? `<div><dt>采集类目</dt><dd>${escapeHtml(path)}</dd></div>` : ""}
       <div><dt>估算累计销额</dt><dd>${estimatedTurnover(product, "historical")}</dd></div>
       <div><dt>估算月销额</dt><dd>${estimatedTurnover(product, "monthly")}</dd></div>
     </dl>
@@ -614,7 +611,6 @@ async function showProductQuickDetails(product) {
 
 function productRow(product, metric) {
   const shop = escapeHtml(product.shop_name || "店铺未知");
-  const path = collectionPath(product);
   return `<tr>
     <td><div class="table-product">${productImage(product, "thumb")}
       <div>
@@ -624,7 +620,7 @@ function productRow(product, metric) {
         ${product.note ? `<span class="cell-detail product-row-note" title="${escapeHtml(product.note)}">备注 · ${escapeHtml(product.note)}</span>` : ""}
       </div>
     </div></td>
-    <td>${productCategory(product)}${path ? `<span class="cell-detail">${escapeHtml(path)}</span>` : ""}
+    <td>${productCategory(product)}
       <span class="cell-detail" title="巴西利亚时间">${escapeHtml(listingLabel(product))}</span></td>
     <td>${productPrice(product)}</td>
     <td>${salesMarkup(product, "monthly", true)}</td><td>${salesMarkup(product, "historical", true)}</td>
@@ -698,8 +694,6 @@ async function loadProducts(page = 1, { focusFirst = false, reuseFacets = false 
       products.categoryGroups = Array.isArray(data.category_groups) ? data.category_groups : [];
       const category = byId("category");
       fillCategorySelect(category, category.value, data.category_counts || {});
-      products.collectionPaths = data.collection_paths || [];
-      products.collectionPathIndex = new Map(products.collectionPaths.map(path => [path.key, path]));
       products.listingGroups = data.listing_months || [];
       renderListingPeriods();
     }
@@ -862,21 +856,24 @@ async function saveProductEdit(resetCategory = false) {
   }
 }
 
-const reviewPicker = { page: 1, q: "", request: 0 };
+const reviewPicker = { page: 1, q: "", request: 0, controller: null };
 
 async function loadReviewPicker(page = reviewPicker.page) {
   const request = ++reviewPicker.request;
+  reviewPicker.controller?.abort();
+  const controller = new AbortController();
+  reviewPicker.controller = controller;
   const results = byId("review-product-results");
   const pager = byId("review-product-pages");
   pager.hidden = true;
   results.innerHTML = '<p class="muted" role="status">正在读取商品…</p>';
   try {
-    const data = await api("/api/review-products?" + new URLSearchParams({ page, q: reviewPicker.q }));
+    const data = await api("/api/review-products?" + new URLSearchParams({ page, q: reviewPicker.q }), { signal: controller.signal });
     if (request !== reviewPicker.request || reviews.scope) return;
     reviewPicker.page = data.page;
-    results.innerHTML = data.items.length ? data.items.map(product => `
+    results.innerHTML = data.items.length ? data.items.map((product, index) => `
       <a class="panel review-product-card" href="?page=reviews&product=${product.id}" data-route>
-        ${productImage(product, "", null)}
+        ${productImage(product, "", null, index === 0)}
         <div class="card-content">
           <strong>${escapeHtml(product.title)}</strong>
           <span class="muted small">${platformTag(product.platform)} ${number(product.local_review_count)} 条已入库评论</span>
@@ -901,6 +898,8 @@ byId("review-product-next").addEventListener("click", () => loadReviewPicker(rev
 
 function resetReviewScope(scope) {
   if (scope === reviews.scope) return;
+  ++reviewPicker.request;
+  reviewPicker.controller?.abort();
   ++reviews.request;
   reviews.scope = scope;
   reviews.page = 1;

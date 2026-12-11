@@ -1,0 +1,71 @@
+import io
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from app import database, image_cache
+from app.main import app
+
+
+class ProductImageTests(unittest.TestCase):
+    def setUp(self):
+        directory = self.enterContext(TemporaryDirectory())
+        self.enterContext(patch.object(database, "DB_PATH", Path(directory) / "catalog.db"))
+        database.initialize()
+        self.url = "https://down-br.img.susercontent.com/file/test-image"
+        with database.connect() as db:
+            db.execute("INSERT INTO products(id,platform,item_id,shop_id,title,image_url) VALUES(1,'shopee','1','1','Caneta',?)", (self.url,))
+        output = io.BytesIO()
+        Image.new("RGB", (1200, 800), "blue").save(output, "JPEG")
+        self.download = self.enterContext(patch.object(image_cache, "download", return_value=output.getvalue()))
+        self.client = self.enterContext(TestClient(app))
+
+    def test_concurrent_requests_share_one_download_and_cache_display_size(self):
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            results = list(executor.map(lambda _: image_cache.thumbnail(self.url, 480), range(4)))
+        self.assertEqual(self.download.call_count, 1)
+        self.assertEqual(len(set(results)), 1)
+        with Image.open(io.BytesIO(results[0])) as image:
+            self.assertEqual(image.format, "WEBP")
+            self.assertEqual(image.size, (480, 320))
+        self.assertEqual(image_cache.thumbnail(self.url, 480), results[0])
+        self.assertEqual(self.download.call_count, 1)
+        self.assertFalse(list(database.DB_PATH.parent.glob("image_cache/*.tmp")))
+
+    def test_image_response_is_cacheable_and_new_image_invalidates_the_browser_cache(self):
+        first = self.client.get("/api/products/1/image")
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(first.headers["content-type"], "image/webp")
+        self.assertIn("immutable", first.headers["cache-control"])
+        etag = first.headers["etag"]
+        self.assertEqual(self.client.get("/api/products/1/image", headers={"If-None-Match": etag}).status_code, 304)
+        self.assertEqual(self.download.call_count, 1)
+        with database.connect() as db:
+            db.execute("UPDATE products SET image_url=? WHERE id=1", (self.url + "-new",))
+        renewed = self.client.get("/api/products/1/image", headers={"If-None-Match": etag})
+        self.assertEqual(renewed.status_code, 200)
+        self.assertNotEqual(renewed.headers["etag"], etag)
+        self.assertEqual(self.download.call_count, 2)
+
+    def test_download_failure_falls_back_without_caching_a_broken_image(self):
+        self.download.side_effect = OSError("CDN unavailable")
+        failed = self.client.get("/api/products/1/image", follow_redirects=False)
+        self.assertEqual(failed.status_code, 307)
+        self.assertEqual(failed.headers["location"], self.url)
+        self.assertEqual(failed.headers["cache-control"], "no-store")
+        self.assertFalse(list(database.DB_PATH.parent.glob("image_cache/*.webp")))
+        self.assertEqual(self.client.get("/api/products/999/image").status_code, 404)
+        self.assertEqual(self.client.get("/api/products/1/image?size=9000").status_code, 422)
+
+    def test_only_public_product_cdn_addresses_are_fetched(self):
+        for url in ("https://127.0.0.1/image", "http://down-br.img.susercontent.com/file/x",
+                    "https://susercontent.com.evil.example/image", "https://user:password@susercontent.com/image"):
+            with self.subTest(url=url):
+                self.assertFalse(image_cache.supported_url(url))
+        for url in (self.url, "https://img.ltwebstatic.com/example.jpg"):
+            self.assertTrue(image_cache.supported_url(url))
