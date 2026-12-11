@@ -32,13 +32,14 @@ from .discovery import (
     public_storefront_page, record_sale, shopee_listing_source, window_start,
 )
 from .parser import detect_platform, parse_products, parse_reviews
+from .price_tracking import observed_at, record_price, usable_price
 from .review_capture import reconcile_review_identity, review_target
 
 
 PLATFORM_HOST = "127.0.0.1"
 PLATFORM_PORT = 8765
 PLATFORM_URL = f"http://{PLATFORM_HOST}:{PLATFORM_PORT}"
-APP_VERSION = "0.10.7"
+APP_VERSION = "0.10.8"
 
 
 def resource_path(relative: str) -> Path:
@@ -206,6 +207,8 @@ def product_query(params: dict[str, Any]) -> tuple[str, list[Any]]:
     if params.get("discovered_since"):
         where.append("first_seen_at >= ?")
         values.append(params["discovered_since"])
+    if params.get("discovery") == "price":
+        where.append("price_changed_at IS NOT NULL")
     return " AND ".join(where), values
 
 
@@ -289,7 +292,7 @@ def products(
 ):
     page = max(page, 1)
     page_size = min(max(page_size, 1), 200)
-    sort_by = sort_by or {"growth": "discovery_growth", "recent": "first_seen"}.get(discovery, "monthly_sold")
+    sort_by = sort_by or {"growth": "discovery_growth", "recent": "first_seen", "price": "price_changed"}.get(discovery, "monthly_sold")
     cutoff = window_start()
     params = {**locals(), "discovered_since": cutoff if discovery == "recent" else ""}
     where, values = product_query(params)
@@ -310,6 +313,7 @@ def products(
         "newest": "created_at",
         "updated": "imported_at",
         "first_seen": "first_seen_at",
+        "price_changed": "price_changed_at",
     }
     direction = "ASC" if sort_dir.lower() == "asc" else "DESC"
     with connect() as db:
@@ -367,6 +371,23 @@ def product_detail(product_id: int):
     if row is None:
         raise HTTPException(404, "商品不存在")
     return dict(row)
+
+
+@app.get("/api/products/{product_id}/price-history")
+def price_history(product_id: int, limit: int = 60):
+    with connect() as db:
+        db.execute("BEGIN")
+        product = db.execute(
+            "SELECT price, price_delta, price_checked_at, price_changed_at FROM products WHERE id=?", (product_id,),
+        ).fetchone()
+        if product is None:
+            raise HTTPException(404, "商品不存在")
+        rows = db.execute(
+            """SELECT price, previous_price, observed_at, source FROM product_price_history
+                WHERE product_id=? ORDER BY observed_at DESC, id DESC LIMIT ?""",
+            (product_id, min(max(limit, 1), 200)),
+        ).fetchall()
+    return {**dict(product), "history": [dict(row) for row in rows]}
 
 
 @app.patch("/api/products/{product_id}")
@@ -583,7 +604,7 @@ def translate_product_reviews(product_id: int, request: Request):
 
 def import_payload(
     payload: dict[str, Any], source: str = "数据导入", source_url: str = "", *,
-    page_url: str = "", skip_existing: bool = False,
+    page_url: str = "", skip_existing: bool = False, browser_time: object = None,
 ) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise HTTPException(400, "JSON 顶层必须是对象")
@@ -601,15 +622,27 @@ def import_payload(
     card_observation = source_path in {SHOPEE_CARD_SOURCE, SHEIN_CARD_SOURCE, PAGE_PRODUCT_SOURCE}
     if source_path == PAGE_PRODUCT_SOURCE and not listing_source:
         listing_source = "browse"
+    lowered_source_path = source_path.lower()
+    is_review_source = any(marker in lowered_source_path for marker in ("get_ratings", "/comment/", "goods_review", "goods_comment"))
+    is_detail_source = any(marker in lowered_source_path for marker in (
+        "item/get", "pdp/get_pc", "productdetail", "quickview", "detail_static", "detail_realtime",
+    ))
+    price_source = "import"
+    if source_url:
+        price_source = "card" if card_observation else "detail" if is_detail_source else "list"
     new_products = updated_products = skipped_products = 0
     new_reviews = updated_reviews = 0
+    price_changes = 0
     saved_review_ids: set[str] = set()
     batch = None
     with connect() as db:
         db.execute("BEGIN IMMEDIATE")
-        captured_at = datetime.now(timezone.utc).isoformat(timespec="microseconds")
-        existing_columns = "id, dom_only" if skip_existing else "*"
+        received = datetime.now(timezone.utc)
+        captured_at = received.isoformat(timespec="microseconds")
+        price_stamp = observed_at(browser_time, received)
+        existing_columns = "id, dom_only, price, price_checked_at" if skip_existing else "*"
         for p in products_found:
+            price = None if is_review_source else usable_price(p["price"])
             if platform == "shein":
                 # A goods ID is shared by the card and detail response, even when only the latter gives a mall ID.
                 existing = db.execute(
@@ -624,6 +657,7 @@ def import_payload(
                 ).fetchone()
             if existing and skip_existing:
                 if card_observation or not existing["dom_only"]:
+                    price_changes += record_price(db, existing["id"], existing, price, price_stamp, price_source)
                     skipped_products += 1
                     continue
                 existing = db.execute("SELECT * FROM products WHERE id=?", (existing["id"],)).fetchone()
@@ -632,7 +666,7 @@ def import_payload(
             historical_observation = p.pop("_historical_observation", False)
             observed_sold = p["historical_sold"]
             observed_estimated = p["historical_sold_estimated"]
-            p.update(first_seen_at=captured_at, listing_source=listing_source, dom_only=int(card_observation))
+            p.update(first_seen_at=captured_at, listing_source=listing_source, dom_only=int(card_observation), price=price or 0)
             if existing:
                 existing = dict(existing)
                 if platform == "shein" and existing["shop_id"] == "shein" and p["shop_id"] != "shein" and not card_observation:
@@ -654,8 +688,6 @@ def import_payload(
                     p["monthly_sold"] = existing["monthly_sold"]
                     p["monthly_sold_text"] = existing["monthly_sold_text"]
                     p["monthly_sold_estimated"] = existing["monthly_sold_estimated"]
-                if not p["price"]:
-                    p["price"] = existing["price"]
                 if not p["created_at"]:
                     p["created_at"] = existing["created_at"]
                 if p["title"] == "未命名商品":
@@ -673,16 +705,14 @@ def import_payload(
                     p["review_count"] = p["review_count"] or existing["review_count"]
                 p["historical_sold_delta"] = int(p["historical_sold"] or 0) - int(existing["historical_sold"] or 0)
                 p["monthly_sold_delta"] = int(p["monthly_sold"] or 0) - int(existing["monthly_sold"] or 0)
-                p["price_delta"] = round(float(p["price"] or 0) - float(existing["price"] or 0), 2)
                 p["capture_count"] = int(existing["capture_count"] or 0) + 1
-                changed = any((p["historical_sold_delta"], p["monthly_sold_delta"], p["price_delta"]))
+                changed = any((p["historical_sold_delta"], p["monthly_sold_delta"]))
                 p["last_changed_at"] = captured_at if changed else existing["last_changed_at"]
                 updated_products += 1
             else:
                 p.update({
                     "historical_sold_delta": 0,
                     "monthly_sold_delta": 0,
-                    "price_delta": 0,
                     "capture_count": 1,
                     "last_changed_at": None,
                 })
@@ -691,25 +721,25 @@ def import_payload(
                 """INSERT INTO products(
                     platform,item_id,shop_id,title,category,category_origin,price,historical_sold,monthly_sold,
                     historical_sold_text,monthly_sold_text,historical_sold_estimated,monthly_sold_estimated,
-                    historical_sold_delta,monthly_sold_delta,price_delta,rating,review_count,created_at,
+                    historical_sold_delta,monthly_sold_delta,rating,review_count,created_at,
                     shop_name,shop_location,product_url,image_url,raw_json,capture_count,last_changed_at,
                     first_seen_at,listing_source,collection_status,dom_only
                 ) VALUES (
                     :platform,:item_id,:shop_id,:title,:category,:category_origin,:price,:historical_sold,:monthly_sold,
                     :historical_sold_text,:monthly_sold_text,:historical_sold_estimated,:monthly_sold_estimated,
-                    :historical_sold_delta,:monthly_sold_delta,:price_delta,:rating,:review_count,:created_at,
+                    :historical_sold_delta,:monthly_sold_delta,:rating,:review_count,:created_at,
                     :shop_name,:shop_location,:product_url,:image_url,:raw_json,:capture_count,:last_changed_at,
                     :first_seen_at,:listing_source,'new',:dom_only
                 ) ON CONFLICT(platform,shop_id,item_id) DO UPDATE SET
                     title=excluded.title, category=excluded.category,
-                    category_origin=excluded.category_origin, price=excluded.price,
+                    category_origin=excluded.category_origin,
                     historical_sold=excluded.historical_sold, monthly_sold=excluded.monthly_sold,
                     historical_sold_text=excluded.historical_sold_text,
                     monthly_sold_text=excluded.monthly_sold_text,
                     historical_sold_estimated=excluded.historical_sold_estimated,
                     monthly_sold_estimated=excluded.monthly_sold_estimated,
                     historical_sold_delta=excluded.historical_sold_delta,
-                    monthly_sold_delta=excluded.monthly_sold_delta, price_delta=excluded.price_delta,
+                    monthly_sold_delta=excluded.monthly_sold_delta,
                     capture_count=excluded.capture_count, last_changed_at=excluded.last_changed_at,
                     rating=excluded.rating,
                     review_count=excluded.review_count, created_at=excluded.created_at,
@@ -720,6 +750,7 @@ def import_payload(
                     RETURNING id""",
                 p,
             ).fetchone()
+            price_changes += record_price(db, saved["id"], existing, price, price_stamp, price_source)
             if source_url and platform == "shopee" and historical_observation and observed_sold >= 0:
                 record_sale(db, saved["id"], captured_at, observed_sold, observed_estimated)
         target = review_target(db, source_url, page_url, payload) if reviews_found and page_url else None
@@ -753,11 +784,8 @@ def import_payload(
             )
             batch = {"platform": target.platform, "shop_id": target.shop_id, "item_id": target.item_id,
                      "ids": sorted(saved_review_ids), "last_page": last_page}
-        lowered_source_url = source_url.lower()
-        comment_markers = ("get_ratings", "/comment/", "goods_review", "goods_comment")
-        detail_markers = ("item/get", "pdp/get_pc", "productdetail", "quickview", "detail_static", "detail_realtime")
-        source_type = f"{platform.upper()} 评论" if any(marker in lowered_source_url for marker in comment_markers) else (
-            f"{platform.upper()} 商品详情" if any(marker in lowered_source_url for marker in detail_markers) else f"{platform.upper()} 商品列表"
+        source_type = f"{platform.upper()} 评论" if is_review_source else (
+            f"{platform.upper()} 商品详情" if is_detail_source else f"{platform.upper()} 商品列表"
         )
         db.execute(
             """INSERT INTO capture_events(
@@ -767,7 +795,7 @@ def import_payload(
         )
     message = (
         f"识别商品 {len(products_found)} 条（新增 {new_products}、更新 {updated_products}、已采集跳过 {skipped_products}），"
-        f"评论 {new_reviews + updated_reviews} 条（新增 {new_reviews}、更新 {updated_reviews}）"
+        f"价格变动 {price_changes} 条，评论 {new_reviews + updated_reviews} 条（新增 {new_reviews}、更新 {updated_reviews}）"
     )
     add_log(source, message)
     return {
@@ -778,6 +806,7 @@ def import_payload(
         "new_products": new_products,
         "updated_products": updated_products,
         "skipped_products": skipped_products,
+        "price_changes": price_changes,
         "new_reviews": new_reviews,
         "updated_reviews": updated_reviews,
         "review_batch": batch,
@@ -849,6 +878,7 @@ async def capture_from_chrome(request: Request):
     refresh_products = body.get("refresh_products") is True and parsed_url.path != PAGE_PRODUCT_SOURCE
     result = import_payload(
         payload, f"Chrome采集助手/{platform}", source_url, page_url=page_url, skip_existing=not refresh_products,
+        browser_time=body.get("captured_at"),
     )
     result["refresh_products"] = refresh_products
     result["platform"] = platform
@@ -887,7 +917,7 @@ def analytics():
         movers = [enrich_product(dict(row)) for row in db.execute(
             """SELECT * FROM products
                WHERE monthly_sold_delta<>0 OR historical_sold_delta<>0 OR price_delta<>0
-               ORDER BY ABS(monthly_sold_delta) DESC, ABS(historical_sold_delta) DESC LIMIT 8"""
+               ORDER BY last_changed_at DESC, ABS(monthly_sold_delta) DESC, ABS(historical_sold_delta) DESC LIMIT 8"""
         ).fetchall()]
     return {"categories": categories, "sales_quality": quality, "movers": movers}
 
@@ -940,7 +970,7 @@ def export_rows(kind: str) -> tuple[list[str], list[dict[str, Any]]]:
         columns.append("comment_zh")
     else:
         columns = [
-            "platform", "item_id", "shop_id", "title", "category", "price", "price_delta",
+            "platform", "item_id", "shop_id", "title", "category", "price", "price_delta", "price_checked_at", "price_changed_at",
             "historical_sold", "historical_sold_text", "historical_sold_estimated", "historical_sold_delta",
             "monthly_sold", "monthly_sold_text", "monthly_sold_estimated", "monthly_sold_delta",
             "rating", "review_count", "created_at", "shop_name", "shop_location", "capture_count",
@@ -992,7 +1022,7 @@ def system_info():
         "version": APP_VERSION,
         "database": str(DB_PATH),
         "connectors": {"shopee": "Chrome采集助手可用", "shein": "Chrome采集助手可用", "mercadolivre": "待开发"},
-        "features": ["公开页面商品自动识别", "Shopee/SHEIN 列表批量采集", "标准品类与手动改类", "Shopee 商品缩略图与历史补图", "SHEIN 自动滚动翻页", "暂停续采", "风控页安全停止", "静默伴随启动", "销量口径切换", "销量上下限", "数据可信度", "变化追踪", "选品参考分", "收藏备注", "单品评论自动采集", "评论关键词", "评论本机中文翻译"],
+        "features": ["公开页面商品自动识别", "公开售价自动同步和历史记录", "Shopee/SHEIN 列表批量采集", "标准品类与手动改类", "Shopee 商品缩略图与历史补图", "SHEIN 自动滚动翻页", "暂停续采", "风控页安全停止", "静默伴随启动", "销量口径切换", "销量上下限", "数据可信度", "选品参考分", "收藏备注", "单品评论自动采集", "评论关键词", "评论本机中文翻译"],
     }
 
 

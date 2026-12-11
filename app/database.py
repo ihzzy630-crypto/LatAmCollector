@@ -58,6 +58,8 @@ def initialize() -> None:
                 historical_sold_delta INTEGER NOT NULL DEFAULT 0,
                 monthly_sold_delta INTEGER NOT NULL DEFAULT 0,
                 price_delta REAL NOT NULL DEFAULT 0,
+                price_checked_at TEXT,
+                price_changed_at TEXT,
                 rating REAL NOT NULL DEFAULT 0,
                 review_count INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT,
@@ -90,6 +92,17 @@ def initialize() -> None:
             );
             CREATE INDEX IF NOT EXISTS idx_product_sales_observation_day
                 ON product_sales_observations(observed_day);
+
+            CREATE TABLE IF NOT EXISTS product_price_history (
+                id INTEGER PRIMARY KEY,
+                product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+                price REAL NOT NULL,
+                previous_price REAL,
+                observed_at TEXT NOT NULL,
+                source TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_product_price_history
+                ON product_price_history(product_id, observed_at DESC, id DESC);
 
             CREATE TABLE IF NOT EXISTS reviews (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -169,6 +182,8 @@ def initialize() -> None:
             "historical_sold_delta": "INTEGER NOT NULL DEFAULT 0",
             "monthly_sold_delta": "INTEGER NOT NULL DEFAULT 0",
             "price_delta": "REAL NOT NULL DEFAULT 0",
+            "price_checked_at": "TEXT",
+            "price_changed_at": "TEXT",
             "capture_count": "INTEGER NOT NULL DEFAULT 1",
             "is_favorite": "INTEGER NOT NULL DEFAULT 0",
             "note": "TEXT NOT NULL DEFAULT ''",
@@ -182,6 +197,7 @@ def initialize() -> None:
             if column not in existing:
                 db.execute(f"ALTER TABLE products ADD COLUMN {column} {definition}")
         db.execute("CREATE INDEX IF NOT EXISTS idx_products_first_seen ON products(first_seen_at)")
+        db.execute("CREATE INDEX IF NOT EXISTS idx_products_price_changed ON products(price_changed_at DESC)")
 
 
 def normalize_existing_categories() -> None:

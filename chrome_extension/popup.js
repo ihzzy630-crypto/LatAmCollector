@@ -153,7 +153,7 @@ async function refresh() {
   const recognition = tabStatus?.recognition;
   document.getElementById("recognition-row").hidden = !recognition?.found || tabStatus.status === "blocked";
   if (recognition?.found) {
-    const progress = recognition.waiting ? " · 待入库 " + recognition.waiting :
+    const progress = recognition.waiting ? " · 待入库 " + recognition.waiting : recognition.priceChanges ? " · 调价 " + recognition.priceChanges :
       recognition.skipped ? " · 已有 " + recognition.skipped : "";
     setStatus("recognition", `${recognition.found} 件 · 新增 ${recognition.added}${progress}`, !recognition.error);
   }

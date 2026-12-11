@@ -532,6 +532,10 @@ tbody tr:hover { background: #f7f7fe; }
 .cell-detail { display: block; margin-top: 4px; color: var(--muted); font-size: 11px; }
 .delta.up { color: var(--good); }
 .delta.down { color: var(--bad); }
+.price-movement { font-weight: 650; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.price-up { color: var(--bad); }
+.price-down { color: var(--good); }
+.price-record-button { display: block; margin-top: 3px; }
 .score { display: block; font-size: 16px; color: var(--accent); }
 .movers-table { min-width: 690px; }
 .movers-table .product-image.thumb { flex-basis: 40px; width: 40px; height: 40px; }
@@ -665,6 +669,12 @@ code { background: var(--accent-soft); color: var(--accent); border-radius: 4px;
 .editor h2 { font-size: 19px; }
 .editor-product { margin: 7px 0 14px; overflow-wrap: anywhere; }
 .editor-actions { margin-top: 16px; justify-content: flex-end; }
+.price-history { width: min(680px, calc(100vw - 24px)); padding: 0; max-height: 85vh; overflow: auto; }
+.price-history .editor-product { margin-top: 0; }
+.price-history-latest { margin-bottom: 12px; font-weight: 600; }
+.price-history canvas { width: 100%; height: auto; margin: 0 0 12px; color: var(--accent); background: var(--subtle); border-radius: 8px; }
+.price-history .table-wrap { max-height: 38vh; overflow: auto; }
+.price-history table { min-width: 420px; }
 .task-form .field { margin-top: 12px; }
 .form-error { margin-top: 8px; color: var(--bad); font-size: 13px; }
 .toast { position: fixed; right: 22px; bottom: 22px; z-index: 10; max-width: min(450px, calc(100% - 44px)); border-radius: 9px; padding: 10px 14px; background: var(--sidebar); color: #fff; box-shadow: 0 6px 22px #17254533; }

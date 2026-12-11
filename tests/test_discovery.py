@@ -123,6 +123,7 @@ class DiscoveryTests(TestCase):
         capture = {
             "source_url": "https://shopee.com.br" + PAGE_PRODUCT_SOURCE,
             "page_url": "https://shopee.com.br/deals",
+            "captured_at": (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat(),
             "payload": {"items": [item]},
         }
         result = self.client.post("/api/capture", json=capture)
@@ -146,6 +147,7 @@ class DiscoveryTests(TestCase):
         first = {
             "source_url": site + PAGE_PRODUCT_SOURCE,
             "page_url": site + "/whats-new",
+            "captured_at": (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat(),
             "payload": {"data": {"products": [{"goods_id": "441", "goods_name": "Camisa", "sale_price": 39.5}]}}
         }
         self.assertEqual(self.client.post("/api/capture", json=first).json()["new_products"], 1)
@@ -169,3 +171,48 @@ class DiscoveryTests(TestCase):
                          (product["id"], 35, "Keep", 1, "store-5"))
         reviews = self.client.get("/api/reviews", params={"product_id": after["id"], "all_years": True}).json()
         self.assertEqual([review["review_id"] for review in reviews["items"]], ["review-from-card"])
+
+    def test_price_sync_updates_older_inventory_without_recollecting_other_fields(self):
+        with database.connect() as db:
+            db.execute(
+                """INSERT INTO products(shop_id,item_id,title,price,monthly_sold,note,is_favorite,capture_count)
+                   VALUES('12','441','Caneta',42,6,'Keep',1,4)"""
+            )
+        start = datetime.now(timezone.utc) - timedelta(minutes=5)
+        stamp = lambda minutes: (start + timedelta(minutes=minutes)).isoformat(timespec="microseconds")
+        payload = {
+            "source_url": "https://shopee.com.br" + PAGE_PRODUCT_SOURCE,
+            "page_url": "https://shopee.com.br/shop/12",
+            "captured_at": stamp(1),
+            "payload": {"items": [{"shopid": 12, "itemid": 441, "name": "New title", "price_brl": 37.9, "monthly_sold": 80}]},
+        }
+        result = self.client.post("/api/capture", json=payload).json()
+        self.assertEqual((result["skipped_products"], result["updated_products"], result["price_changes"]), (1, 0, 1))
+        for price, when in ((37.9, 2), (49, 0), (None, 3), (0, 3)):
+            payload["captured_at"] = stamp(when)
+            payload["payload"]["items"][0]["price_brl"] = price
+            self.assertEqual(self.client.post("/api/capture", json=payload).json()["price_changes"], 0)
+        [saved] = self.catalog("price")
+        self.assertEqual((saved["price"], saved["price_delta"], saved["price_checked_at"], saved["price_changed_at"]),
+                         (37.9, -4.1, stamp(2), stamp(1)))
+        self.assertEqual((saved["title"], saved["monthly_sold"], saved["note"], saved["is_favorite"], saved["capture_count"]),
+                         ("Caneta", 6, "Keep", 1, 4))
+        history = self.client.get(f"/api/products/{saved['id']}/price-history").json()["history"]
+        self.assertEqual(history, [{"price": 37.9, "previous_price": 42, "observed_at": stamp(1), "source": "card"}])
+
+    def test_shein_price_history_starts_with_the_first_observed_price_then_records_increases(self):
+        site = "https://br.shein.com"
+        payload = {
+            "source_url": site + "/api/productlist/info/get",
+            "page_url": site + "/whats-new",
+            "payload": {"data": {"products": [{"goods_id": "5501", "goods_name": "Camisa"}]}},
+        }
+        self.assertEqual(self.client.post("/api/capture", json=payload).json()["new_products"], 1)
+        product = payload["payload"]["data"]["products"][0]
+        for price, expected in (("R$ 42,90", 0), ("R$ 49,90", 1), ("R$ 49,90", 0)):
+            product["sale_price"] = price
+            self.assertEqual(self.client.post("/api/capture", json=payload).json()["price_changes"], expected)
+        [saved] = self.catalog("price", platform="shein")
+        self.assertEqual((saved["price"], saved["price_delta"], saved["capture_count"]), (49.9, 7, 1))
+        result = self.client.get(f"/api/products/{saved['id']}/price-history").json()
+        self.assertEqual([(p["price"], p["previous_price"]) for p in result["history"]], [(49.9, 42.9), (42.9, None)])

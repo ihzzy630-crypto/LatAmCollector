@@ -114,10 +114,18 @@ try {
     if ($capture.new_products -ne 1) { throw 'The installed app could not save the recognized product.' }
     $repeat = $fixture | ConvertFrom-Json
     $repeat.payload.items[0].historical_sold = 17
-    $skipped = Invoke-RestMethod -Uri "$url/api/capture" -Method Post -ContentType 'application/json' -Body $visibleBody
-    if ($skipped.skipped_products -ne 1 -or $skipped.updated_products -ne 0) {
-        throw 'The installed app did not skip a known product.'
+    $visibleProduct.payload.items[0].price = 2750000
+    $currentPriceBody = $visibleProduct | ConvertTo-Json -Depth 5
+    $skipped = Invoke-RestMethod -Uri "$url/api/capture" -Method Post -ContentType 'application/json' -Body $currentPriceBody
+    $priceCatalog = Invoke-RestMethod -Uri "$url/api/products?discovery=price"
+    $priceHistory = Invoke-RestMethod -Uri "$url/api/products/1/price-history"
+    if ($skipped.skipped_products -ne 1 -or $skipped.updated_products -ne 0 -or $skipped.price_changes -ne 1 -or
+        $priceCatalog.total -ne 1 -or $priceCatalog.items[0].price -ne 27.5 -or
+        $priceCatalog.items[0].historical_sold -ne 4 -or $priceHistory.history.Count -ne 2 -or
+        $priceHistory.history[0].previous_price -ne 32 -or $priceHistory.price_delta -ne -4.5) {
+        throw 'The installed app did not sync and retain the price change without recollecting the known product.'
     }
+    $repeat.payload.items[0].price = 2750000
     $repeat | Add-Member -NotePropertyName refresh_products -NotePropertyValue $true
     $updated = Invoke-RestMethod -Uri "$url/api/capture" -Method Post -ContentType 'application/json' -Body ($repeat | ConvertTo-Json -Depth 5)
     $discovery = Invoke-RestMethod -Uri "$url/api/products?discovery=recent&collection_status=new"

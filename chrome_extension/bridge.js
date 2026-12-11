@@ -100,7 +100,8 @@
   function observationForTab() {
     const entry = publicObservation;
     if (entry?.href !== location.href) return null;
-    return { found: entry.accepted.size + entry.pending.size, added: entry.added, skipped: entry.skipped,
+    const found = new Set([...entry.accepted.keys(), ...entry.pending.keys()]).size;
+    return { found, added: entry.added, skipped: entry.accepted.size - entry.added, priceChanges: entry.priceChanges,
       waiting: entry.pending.size, error: entry.retryAt > Date.now() };
   }
 
@@ -116,23 +117,33 @@
     const page = productCards.publicPage(location.href);
     if (!page || !document.body) return;
     if (publicObservation?.href !== location.href) {
-      publicObservation = { href: location.href, accepted: new Set(), pending: new Map(),
-        saving: false, retryAt: 0, added: 0, skipped: 0 };
+      publicObservation = { href: location.href, accepted: new Map(), pending: new Map(),
+        saving: false, retryAt: 0, added: 0, priceChanges: 0 };
     }
     const entry = publicObservation;
     const status = readMainStatus();
     if (!status || ["blocked", "running"].includes(status.status) ||
         reviews.pageIssue(location.href, document.body.innerText)) return;
+    const stamp = new Date().toISOString();
     for (const [key, product] of productCards.scan(document, page)) {
-      if (!entry.accepted.has(key)) entry.pending.set(key, product);
+      const value = page.platform === "shein" ? product.sale_price : product.price_brl;
+      const price = Number.isFinite(value) && value > 0 ? value : null;
+      const waiting = entry.pending.get(key);
+      const seen = entry.accepted.has(key);
+      if (price === null && (seen || waiting)) continue;
+      if (waiting ? waiting.price !== price : !seen || entry.accepted.get(key) !== price) {
+        entry.pending.set(key, { product, price, stamp });
+      }
     }
     if (entry.saving || entry.retryAt > Date.now() || !entry.pending.size) return;
-    const batch = [...entry.pending].slice(0, 100);
+    const batchStamp = entry.pending.values().next().value.stamp;
+    const batch = [...entry.pending].filter(([, reading]) => reading.stamp === batchStamp).slice(0, 100);
     entry.saving = true;
     const result = await forwardCapture({
       source_url: page.url.origin + productCards.SOURCE,
       page_url: productCards.sourcePage(page),
-      payload: productCards.payload(page.platform, batch.map(([, product]) => product))
+      captured_at: batchStamp,
+      payload: productCards.payload(page.platform, batch.map(([, reading]) => reading.product))
     });
     entry.saving = false;
     if (!result || result.products !== batch.length) {
@@ -142,10 +153,10 @@
     }
     entry.retryAt = 0;
     entry.added += Number(result.new_products) || 0;
-    entry.skipped += Number(result.skipped_products) || 0;
-    for (const [key] of batch) {
-      entry.pending.delete(key);
-      entry.accepted.add(key);
+    entry.priceChanges += Number(result.price_changes) || 0;
+    for (const [key, reading] of batch) {
+      if (entry.pending.get(key) === reading) entry.pending.delete(key);
+      entry.accepted.set(key, reading.price);
     }
     if (entry.pending.size) scheduleProductScan();
   }
@@ -279,7 +290,7 @@
     const startProductObserver = () => {
       new MutationObserver(scheduleProductScan).observe(document.documentElement, {
         childList: true, subtree: true, characterData: true, attributes: true,
-        attributeFilter: ["href", "src", "srcset", "data-src", "data-original", "alt", "title", "hidden", "aria-hidden"]
+        attributeFilter: ["href", "src", "srcset", "data-src", "data-original", "alt", "title", "content", "hidden", "aria-hidden"]
       });
       scheduleProductScan();
     };

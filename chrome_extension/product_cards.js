@@ -13,6 +13,7 @@
     '[class~="product-card" i],[class~="product-item" i],[class~="goods-item" i],.S-product-item';
   const TITLE = '[data-sqe="name"],[data-goods-name],[itemprop="name"],[class*="goods-title" i],' +
     '[class*="product-title" i],[class*="product-name" i],[class*="item-title" i]';
+  const OLD_PRICE = 'del,s,strike,[class*="original-price" i],[class*="old-price" i],[class*="line-through" i]';
   const PRICE = /R\$\s*(\d+(?:\s*\.\s*\d{3})*(?:\s*,\s*\d{1,2})?)/i;
   const SALES = /(\d+(?:[.,]\d+)*\s*(?:milh[ãõ](?:o|es)|mil|mi|k)?\s*\+?)\s*vendid[oa]s?(\s*(?:\/|por)\s*m[êe]s)?/i;
 
@@ -108,7 +109,7 @@
     const parts = [];
     for (let node = walker.nextNode(); node && parts.length < 80; node = walker.nextNode()) {
       const parent = node.parentElement;
-      if (text(node.textContent) && parent && !parent.closest(TITLE) && reviews.visible(parent)) parts.push(node.textContent);
+      if (text(node.textContent) && parent && !parent.closest(TITLE + "," + OLD_PRICE) && reviews.visible(parent)) parts.push(node.textContent);
     }
     return text(parts.join(" ")).slice(0, 1200);
   }
@@ -159,11 +160,13 @@
     const offer = [data?.offers].flat().find(value => value && (!value.priceCurrency || value.priceCurrency === "BRL"));
     const value = offer?.price ?? offer?.lowPrice ?? meta("product:price:amount");
     const currency = meta("product:price:currency");
-    const price = (!currency || currency === "BRL") && /^\d+(?:[.,]\d{1,2})?$/.test(String(value))
+    const structuredPrice = (!currency || currency === "BRL") && /^\d+(?:[.,]\d{1,2})?$/.test(String(value))
       ? Number(String(value).replace(",", ".")) : undefined;
+    const visiblePrice = [...document.querySelectorAll('.product-intro__head-price,[data-testid="pdp-price"],[data-testid="product-detail-price"]')]
+      .filter(reviews.visible).map(element => amount(cardText(element))).find(value => value > 0);
     const image = [data?.image].flat()[0];
     return {
-      title, price, photo: imageUrl(page.url, image?.url || image, meta("og:image")),
+      title, price: visiblePrice ?? structuredPrice, photo: imageUrl(page.url, image?.url || image, meta("og:image")),
       rating: data?.aggregateRating?.ratingValue,
       reviews: data?.aggregateRating?.reviewCount ?? data?.aggregateRating?.ratingCount
     };

@@ -269,10 +269,10 @@
     }
   }
 
-  function sendCapture(url, payload, captureId, pageUrl = currentPage()) {
+  function sendCapture(url, payload, captureId, pageUrl = currentPage(), capturedAt = new Date().toISOString()) {
     document.dispatchEvent(new CustomEvent(EVENT_NAME, {
       detail: JSON.stringify({
-        source_url: String(url), captured_at: new Date().toISOString(), payload, capture_id: captureId,
+        source_url: String(url), captured_at: capturedAt, payload, capture_id: captureId,
         page_url: pageUrl
       })
     }));
@@ -282,7 +282,7 @@
     if (!category || shopeeBlocked || category.status === "running" || category.status === "done") return;
     category.captureId = ++shopeeCaptureId;
     category.status = "running";
-    sendCapture(category.url, category.payload, category.captureId, category.pageUrl);
+    sendCapture(category.url, category.payload, category.captureId, category.pageUrl, category.capturedAt);
   }
 
   function rememberShopeeCategory(url, payload) {
@@ -298,7 +298,7 @@
     }
     if (!products.size) return false;
     shopeeCategory = {
-      pageUrl: currentPage(), url, payload, count: products.size, saved: 0, status: "ready"
+      pageUrl: currentPage(), url, payload, capturedAt: new Date().toISOString(), count: products.size, saved: 0, status: "ready"
     };
     if (!shopeeCheckpoint) saveShopeeCategory(shopeeCategory);
     return true;
@@ -381,7 +381,7 @@
       }
       if (shopeeCheckpoint) {
         if (hasShopeeSearch() && page === currentPage() && isShopeeSearchUrl(url) && productCount(payload)) {
-          heldSearchList = { url, payload, page };
+          heldSearchList = { url, payload, page, capturedAt: new Date().toISOString() };
         }
         return;
       }
@@ -719,7 +719,7 @@
     heldSearchList = null;
     try { sessionStorage.removeItem(SHOPEE_STOP_KEY); } catch (_) {}
     if (category) saveShopeeCategory(category);
-    else sendCapture(search.url, search.payload, undefined, search.page);
+    else sendCapture(search.url, search.payload, undefined, search.page, search.capturedAt);
   }
 
   document.addEventListener(BULK_COMMAND_EVENT, (event) => {

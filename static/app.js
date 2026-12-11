@@ -6,6 +6,7 @@ const platformName = value => ({ shopee: "Shopee", shein: "SHEIN", mercadolivre:
 const money = value => Number(value) > 0 ? "R$ " + Number(value).toFixed(2) : "—";
 const shortDate = value => value ? String(value).slice(0, 10) : "—";
 const dateTime = new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "short", hourCycle: "h23" });
+const priceDateTime = new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "medium", hourCycle: "h23" });
 const escapeCharacters = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 const escapeHtml = value => String(value ?? "").replace(/[&<>"']/g, char => escapeCharacters[char]);
 const titles = {
@@ -23,8 +24,10 @@ const collectionLabels = { new: "全新采集", existing: "已采集过" };
 const discoveryViews = {
   all: "显示整个本地商品库。可继续按价格、销量和品类筛选。",
   recent: "过去 7 天首次入库的商品。上架日期仍以平台提供的时间为准。",
-  growth: "比较近 7 天已采到的累计销量。精确增长优先，档位变化单独标记。"
+  growth: "比较近 7 天已采到的累计销量。精确增长优先，档位变化单独标记。",
+  price: "按最近调价排序。商品再次采集到公开售价时会同步价格。"
 };
+const priceSources = { card: "网页标价", detail: "商品详情", list: "商品列表", import: "数据导入" };
 
 const products = {
   page: 1, pages: 1, items: [], request: 0, categoryGroups: [], entry: "", discovery: "",
@@ -34,6 +37,7 @@ const reviews = { page: 1, pages: 1, scope: "", request: 0, keyword: null };
 let currentPage = "dashboard";
 let lastCapture = null;
 let editingProduct = null;
+let priceHistoryRequest = 0;
 let toastTimer;
 
 try {
@@ -53,11 +57,11 @@ function webUrl(value) {
   return "";
 }
 
-function localTimestamp(value) {
+function localTimestamp(value, formatter = dateTime) {
   if (!value) return "—";
   const sqliteTimestamp = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(value);
   const date = new Date(sqliteTimestamp ? value.replace(" ", "T") + "Z" : value);
-  return Number.isNaN(date.getTime()) ? String(value) : dateTime.format(date);
+  return Number.isNaN(date.getTime()) ? String(value) : formatter.format(date);
 }
 
 async function api(url, options) {
@@ -115,11 +119,16 @@ function barRow(label, value, maximum, href = "") {
   </${tag}>`;
 }
 
-function delta(value, prefix = "") {
+function delta(value) {
   const amount = Number(value || 0);
   if (!amount) return '<span class="muted">—</span>';
-  const text = prefix ? Math.abs(amount).toFixed(2) : number(Math.abs(amount));
-  return `<span class="delta ${amount > 0 ? "up" : "down"}">${amount > 0 ? "+" : "−"}${prefix}${text}</span>`;
+  return `<span class="delta ${amount > 0 ? "up" : "down"}">${amount > 0 ? "+" : "−"}${number(Math.abs(amount))}</span>`;
+}
+
+function priceChange(value) {
+  const amount = Number(value || 0);
+  if (!amount) return '<span class="muted">—</span>';
+  return `<span class="price-movement ${amount > 0 ? "price-up" : "price-down"}">${amount > 0 ? "涨" : "降"} ${money(Math.abs(amount))}</span>`;
 }
 
 function updateSubtitle() {
@@ -182,7 +191,7 @@ async function loadAnalytics() {
       <td><div class="table-product">${productImage(product, "thumb")}<b class="product-title" title="${escapeHtml(product.title)}">${escapeHtml(product.title)}</b></div></td>
       <td class="tabular">${product.monthly_sold > 0 ? number(product.monthly_sold) : "—"}</td>
       <td>${delta(product.monthly_sold_delta)}</td><td>${delta(product.historical_sold_delta)}</td>
-      <td>${delta(product.price_delta, "R$ ")}</td><td class="muted small">${escapeHtml(localTimestamp(product.imported_at))}</td>
+      <td>${priceChange(product.price_delta)}</td><td class="muted small">${escapeHtml(localTimestamp(product.last_changed_at || product.imported_at))}</td>
     </tr>`).join("") || '<tr><td class="empty" colspan="6">重复采集后，这里会显示销量或价格有变化的商品。</td></tr>';
   } catch (error) { toast(error.message); }
 }
@@ -256,7 +265,7 @@ function resetProductFilters({ defaults = false, allYears = false } = {}) {
     byId("min-sales").value = "";
   }
   if (allYears) document.querySelectorAll(".product-year").forEach(box => { box.checked = false; });
-  const sort = { recent: "first_seen", growth: "discovery_growth" };
+  const sort = { recent: "first_seen", growth: "discovery_growth", price: "price_changed" };
   byId("sort-by").value = sort[products.discovery] || "monthly_sold";
   updateSalesLabel();
 }
@@ -385,6 +394,14 @@ function productActions(product, includeFavorite = false) {
   </div>`;
 }
 
+function productPrice(product) {
+  const changed = product.price_delta ? `<span class="cell-detail">${priceChange(product.price_delta)}</span>` : "";
+  return `<div class="product-price">
+    <span class="price">${money(product.price)}</span>${changed}
+    <button type="button" class="text-button price-record-button" data-product="${product.id}" data-product-action="price">价格记录</button>
+  </div>`;
+}
+
 function productCategory(product) {
   const origin = categorySource[product.category_origin] || categorySource.unknown;
   return `<span class="pill" title="${escapeHtml(origin)}">${escapeHtml(product.category || "未分类")}</span>`;
@@ -428,7 +445,7 @@ function productCard(product) {
       <h3 class="product-title" title="${title}" lang="pt-BR">${title}</h3>
       <p class="shop-line" title="${shop}">${shop}</p>
       <div class="card-meta">${collectionBadge(product)}${productCategory(product)}${discoverySource(product)}${product.created_at ? `<span>${escapeHtml(shortDate(product.created_at))} 上架</span>` : ""}</div>
-      <div class="card-price-line"><span class="price">${money(product.price)}</span>${platformRating(product)}</div>
+      <div class="card-price-line">${productPrice(product)}${platformRating(product)}</div>
       <div class="card-sales">
         <div><span class="sale-title">月销量</span>${salesMarkup(product, "monthly")}</div>
         <div><span class="sale-title">累计销量</span>${salesMarkup(product, "historical")}</div>
@@ -452,7 +469,7 @@ function productRow(product, metric) {
       </div>
     </div></td>
     <td>${productCategory(product)}<span class="cell-detail">${escapeHtml(shortDate(product.created_at))}</span></td>
-    <td><span class="price">${money(product.price)}</span><span class="cell-detail">${delta(product.price_delta, "R$ ")}</span></td>
+    <td>${productPrice(product)}</td>
     <td>${salesMarkup(product, "monthly", true)}</td><td>${salesMarkup(product, "historical", true)}</td>
     <td>${products.discovery === "growth" ? growthEvidence(product) : delta(product[metric + "_sold_delta"])}</td>
     <td><strong class="score">${escapeHtml(product.opportunity_score)}</strong><span class="cell-detail">${escapeHtml(product.lifecycle)}</span></td>
@@ -506,7 +523,8 @@ async function loadProducts(page = 1) {
     if (!data.items.length) {
       const hints = {
         recent: "采集分类或关键词列表后，新入库的商品会出现在这里。",
-        growth: "在 7 天内重采同一商品。采到两次可比的累计销量并出现增长后，就会出现在这里。"
+        growth: "在 7 天内重采同一商品。采到两次可比的累计销量并出现增长后，就会出现在这里。",
+        price: "商品公开标价有变化并被重新采集时，会出现在这里。"
       };
       byId("product-empty").innerHTML = emptyState("没有符合条件的商品", hints[products.discovery] || "可扩大价格、销量或品类范围。",
         '<button type="button" class="btn secondary" data-clear-products>清空筛选</button>');
@@ -532,6 +550,60 @@ async function toggleFavorite(button, product) {
     toast(error.message);
   } finally {
     button.disabled = false;
+  }
+}
+
+function renderPriceChart(history) {
+  const chart = byId("price-history-chart");
+  chart.hidden = history.length < 2;
+  if (chart.hidden) return;
+  const points = [...history].reverse();
+  const values = points.map(point => Number(point.price));
+  const times = points.map(point => Date.parse(point.observed_at));
+  const minimum = Math.min(...values);
+  const maximum = Math.max(...values);
+  const spread = maximum - minimum || 1;
+  const elapsed = times.at(-1) - times[0] || 1;
+  const context = chart.getContext("2d");
+  if (!context) { chart.hidden = true; return; }
+  context.clearRect(0, 0, chart.width, chart.height);
+  context.strokeStyle = getComputedStyle(chart).color;
+  context.lineWidth = 2.5;
+  context.lineJoin = "round";
+  context.beginPath();
+  points.forEach((point, index) => {
+    const x = 12 + (chart.width - 24) * (times[index] - times[0]) / elapsed;
+    const y = chart.height - 12 - (chart.height - 24) * (values[index] - minimum) / spread;
+    if (index === 0) context.moveTo(x, y);
+    else context.lineTo(x, y);
+  });
+  context.stroke();
+  chart.setAttribute("aria-label", `价格走势，最低 ${money(minimum)}，最高 ${money(maximum)}`);
+}
+
+async function showPriceHistory(product) {
+  const dialog = byId("price-history");
+  const request = ++priceHistoryRequest;
+  byId("price-history-product").textContent = product.title;
+  byId("price-history-latest").textContent = "正在读取价格记录…";
+  for (const id of ["price-history-chart", "price-history-table", "price-history-empty"]) byId(id).hidden = true;
+  dialog.showModal();
+  try {
+    const data = await api(`/api/products/${product.id}/price-history`);
+    if (request !== priceHistoryRequest || !dialog.open) return;
+    const checked = data.price_checked_at ? ` · 最近采集 ${localTimestamp(data.price_checked_at, priceDateTime)}` : "";
+    byId("price-history-latest").textContent = `当前记录价 ${money(data.price)}${checked}`;
+    byId("price-history-table").hidden = !data.history.length;
+    byId("price-history-empty").hidden = Boolean(data.history.length);
+    byId("price-history-rows").innerHTML = data.history.map(entry => {
+      const change = entry.previous_price === null ? 0 : entry.price - entry.previous_price;
+      return `<tr><td>${escapeHtml(localTimestamp(entry.observed_at, priceDateTime))}</td><td>${money(entry.price)}</td>
+        <td>${priceChange(change)}${entry.previous_price === null ? "" : `<span class="cell-detail">原价 ${money(entry.previous_price)}</span>`}</td>
+        <td>${escapeHtml(priceSources[entry.source] || "商品采集")}</td></tr>`;
+    }).join("");
+    renderPriceChart(data.history);
+  } catch (error) {
+    if (request === priceHistoryRequest && dialog.open) byId("price-history-latest").textContent = error.message;
   }
 }
 
@@ -892,6 +964,7 @@ document.addEventListener("click", event => {
   const product = products.items.find(item => String(item.id) === id);
   if (!product) return;
   if (productAction === "favorite") toggleFavorite(button, product);
+  else if (productAction === "price") showPriceHistory(product);
   else editProduct(product, productAction);
 });
 
