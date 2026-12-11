@@ -388,7 +388,8 @@ function renderCollectionFilters() {
     const label = select.selectedOptions[0]?.dataset.label;
     const options = [new Option(blankLabel, "")];
     for (const facet of facets) {
-      const option = new Option(`${facet.label}（${number(facet.count)}）`, facet.key);
+      const kind = facet.named ? "" : " · 商品内容";
+      const option = new Option(`${facet.label}${kind}（${number(facet.count)}）`, facet.key);
       option.dataset.label = facet.label;
       options.push(option);
     }
@@ -401,6 +402,35 @@ function renderCollectionFilters() {
     select.value = key;
   }
   child.disabled = !child.value && !current?.children.length;
+  renderCollectionInspector(current, child.value);
+}
+
+function renderCollectionInspector(parent, selectedChild) {
+  const inspector = byId("collection-inspector");
+  inspector.hidden = !parent;
+  if (!parent) return;
+  const selected = parent.children.find(child => child.key === selectedChild);
+  const identity = byId("collection-identity");
+  const examples = byId("collection-examples");
+  const buttons = byId("collection-children");
+  buttons.innerHTML = parent.children.map(child =>
+    `<button type="button" class="collection-child" data-collection-child="${escapeHtml(child.key)}"
+        aria-pressed="${child.key === selectedChild}" title="${escapeHtml(child.examples.join(" / "))}">
+        <span>${escapeHtml(child.label)}</span><small>${child.named ? "" : "商品内容 · "}${number(child.count)} 件</small>
+      </button>`
+  ).join("");
+  buttons.hidden = !parent.children.length;
+  const missing = parent.children.filter(child => !child.named).length;
+  const hint = missing ? ` · ${number(missing)} 个按已采商品内容显示` : "";
+  const current = selected || parent;
+  const source = current.named ? "平台类目名称" : "按已采商品内容概括，平台名称待补";
+  const code = current.key.split(":").at(-1);
+  const identifier = /^\d+(?:\.\d+)*$/.test(code) ? ` · 类目编号 ${code}` : "";
+  identity.textContent = selected ? `${source}${identifier} · 已采商品示例`
+    : parent.children.length ? `${number(parent.children.length)} 个采集小类${hint}`
+    : `暂无小类记录 · ${source}${identifier} · 已采商品示例`;
+  examples.hidden = (parent.children.length > 0 && !selected) || !current.examples.length;
+  examples.innerHTML = examples.hidden ? "" : current.examples.map(title => `<li>${escapeHtml(title)}</li>`).join("");
 }
 
 function renderListingMonths(groups) {
@@ -584,7 +614,8 @@ function productCard(product) {
       <p class="shop-line" title="${shop}${location}">${shop}${location}</p>
       <div class="card-price-line">${productPrice(product)}${platformRating(product)}</div>
       <div class="card-meta">${productCategory(product)}${collectionBadge(product)}</div>
-      ${path ? `<p class="card-path" title="${path}">${path}</p>` : ""}
+      ${path ? `<p class="card-path" title="${path}${product.collection_path_named ? "" : " · 按已采商品内容概括"}">
+        ${path}${product.collection_path_named ? "" : ' <span class="collection-source">商品内容</span>'}</p>` : ""}
       <dl class="card-facts">
         <div><dt>商品 ID</dt><dd>${escapeHtml(product.item_id)}</dd></div>
         <div><dt>上架时间</dt><dd title="巴西利亚时间">${escapeHtml(listingLabel(product))}</dd></div>
@@ -612,7 +643,8 @@ function productRow(product, metric) {
         ${product.note ? `<span class="cell-detail product-row-note" title="${escapeHtml(product.note)}">备注 · ${escapeHtml(product.note)}</span>` : ""}
       </div>
     </div></td>
-    <td>${productCategory(product)}${product.collection_path ? `<span class="cell-detail">${escapeHtml(collectionPathLabel(product))}</span>` : ""}
+    <td>${productCategory(product)}${product.collection_path ? `<span class="cell-detail">${escapeHtml(collectionPathLabel(product))}
+      ${product.collection_path_named ? "" : '<span class="collection-source">商品内容</span>'}</span>` : ""}
       <span class="cell-detail" title="巴西利亚时间">${escapeHtml(listingLabel(product))}</span></td>
     <td>${productPrice(product)}</td>
     <td>${salesMarkup(product, "monthly", true)}</td><td>${salesMarkup(product, "historical", true)}</td>
@@ -1225,6 +1257,13 @@ byId("collection-parent").addEventListener("change", () => {
   loadProducts();
 });
 byId("collection-child").addEventListener("change", () => loadProducts());
+byId("collection-children").addEventListener("click", event => {
+  const button = event.target.closest("[data-collection-child]");
+  if (!button) return;
+  const select = byId("collection-child");
+  select.value = select.value === button.dataset.collectionChild ? "" : button.dataset.collectionChild;
+  loadProducts();
+});
 byId("sort-by").addEventListener("change", () => loadProducts());
 for (const [direction, offset] of [["prev", -1], ["next", 1]]) {
   byId("product-" + direction).addEventListener("click", () => loadProducts(products.page + offset, { focusFirst: true }));

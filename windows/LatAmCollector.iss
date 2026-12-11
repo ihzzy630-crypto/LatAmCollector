@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "0.10.11"
+  #define AppVersion "0.10.12"
 #endif
 #define ProductName "Leida"
 

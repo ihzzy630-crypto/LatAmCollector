@@ -166,3 +166,51 @@ class CategoryApiTests(unittest.TestCase):
         self.assertEqual(self.client.post("/api/capture", json=payload).status_code, 200)
         items = self.client.get("/api/products?collection_parent=shein:2030&collection_child=2219").json()["items"]
         self.assertEqual([item["collection_path"] for item in items], [["Roupas Femininas", "Cardigãs"]])
+
+    def test_id_only_inventory_gets_product_examples_and_reuses_names_across_filters(self):
+        with database.connect() as db:
+            db.executemany(
+                """INSERT INTO products(item_id, shop_id, title, category, price, raw_json)
+                   VALUES (?, '12', ?, '女装服装', ?, ?)""",
+                [
+                    ("5551", "Women's Plus Size Cardigan Blouse", 32,
+                     '{"global_cat":{"catid":[100017,91001]}}'),
+                    ("5552", "Camiseta feminina de algodão", 35,
+                     '{"global_cat":{"catid":[100017,91002]}}'),
+                ],
+            )
+            db.execute("PRAGMA user_version=0")
+        database.initialize()
+        filters = {"platform": "shopee", "category": "女装服装", "min_price": 31}
+        parent, = self.client.get("/api/products", params=filters).json()["collection_paths"]
+        self.assertEqual((parent["key"], parent["label"], parent["named"], parent["count"]), (
+            "shopee:100017", "女装服装", False, 2,
+        ))
+        cardigan, shirt = parent["children"]
+        self.assertEqual((cardigan["label"], cardigan["named"], cardigan["examples"]), (
+            "开衫", False, ["Women's Plus Size Cardigan Blouse"],
+        ))
+        self.assertEqual((shirt["label"], shirt["named"]), ("T 恤", False))
+
+        base = "https://shopee.com.br/"
+        response = self.client.post("/api/capture", json={
+            "source_url": base + "api/v4/search/search_items",
+            "page_url": base + "Cardigas-cat.100017.91001",
+            "category_context": [
+                {"url": base + "Roupas-Femininas-cat.100017", "name": "Roupas Femininas"},
+                {"url": base + "Cardigas-cat.100017.91001", "name": "Cardigãs"},
+                {"url": base + "Camisetas-cat.100017.91002", "name": "Camisetas"},
+            ],
+            "payload": {"items": [{"itemid": 5553, "shopid": 12, "name": "Cardigã em oferta", "price_brl": 20}]},
+        })
+        self.assertEqual(response.status_code, 200)
+        data = self.client.get("/api/products", params={**filters, "collection_parent": parent["key"],
+                                                        "collection_child": shirt["key"]}).json()
+        [parent] = data["collection_paths"]
+        self.assertEqual((parent["label"], parent["named"], parent["count"]), ("Roupas Femininas", True, 2))
+        self.assertEqual([(c["label"], c["named"]) for c in parent["children"]], [
+            ("Cardigãs", True), ("Camisetas", True),
+        ])
+        [item] = data["items"]
+        self.assertEqual(item["collection_path"], ["Roupas Femininas", "Camisetas"])
+        self.assertTrue(item["collection_path_named"])

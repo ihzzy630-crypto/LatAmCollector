@@ -27,7 +27,9 @@ from openpyxl import Workbook
 
 from . import review_translation
 from .categories import CATEGORY_GROUPS, CATEGORY_ORIGIN_RANK, CATEGORIES, classify_stored_product
-from .collection_categories import attach_collection_paths, collection_facets, collection_path, save_collection_path
+from .collection_categories import (
+    attach_collection_paths, collection_facets, collection_path, remember_category_context, save_collection_path,
+)
 from .database import DB_PATH, add_log, connect, initialize, normalize_existing_categories
 from .discovery import (
     GROWTH_CATALOG, PAGE_PRODUCT_SOURCE, SHEIN_CARD_SOURCE, SHOPEE_CARD_SOURCE, STOREFRONT_HOSTS,
@@ -43,7 +45,7 @@ from .review_capture import reconcile_review_identity, review_target
 PLATFORM_HOST = "127.0.0.1"
 PLATFORM_PORT = 8765
 PLATFORM_URL = f"http://{PLATFORM_HOST}:{PLATFORM_PORT}"
-APP_VERSION = "0.10.11"
+APP_VERSION = "0.10.12"
 
 
 def resource_path(relative: str) -> Path:
@@ -367,7 +369,7 @@ def products(
                 values + [page_size, (page - 1) * page_size],
             ).fetchall()
             items = [enrich_product(dict(row)) for row in rows]
-        attach_collection_paths(db, items, collection_parent, collection_child)
+        attach_collection_paths(db, items, collection_parent, collection_child, paths)
         attach_product_trends(db, items)
     return {
         "total": total, "page": page, "page_size": page_size, "items": items,
@@ -673,6 +675,7 @@ def import_payload(
     batch = None
     with connect() as db:
         db.execute("BEGIN IMMEDIATE")
+        remember_category_context(db, platform, page_url, category_context)
         received = datetime.now(timezone.utc)
         captured_at = received.isoformat(timespec="microseconds")
         price_stamp = observed_at(browser_time, received)
