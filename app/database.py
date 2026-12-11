@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from .categories import classify_stored_product
-from .collection_categories import CollectionPath, collection_path, remember_path_labels, save_collection_path
+from .collection_categories import collection_path, save_collection_path
 from .product_dates import listing_time
 from .review_keywords import review_terms
 
@@ -109,7 +109,8 @@ def initialize() -> None:
             CREATE TABLE IF NOT EXISTS collection_category_labels (
                 scope TEXT PRIMARY KEY,
                 label TEXT NOT NULL,
-                from_page INTEGER NOT NULL
+                from_page INTEGER NOT NULL,
+                verified INTEGER NOT NULL DEFAULT 0
             );
 
             CREATE TABLE IF NOT EXISTS product_price_history (
@@ -230,22 +231,15 @@ def initialize() -> None:
         if not db.in_transaction:
             db.execute("BEGIN IMMEDIATE")
         version = db.execute("PRAGMA user_version").fetchone()[0]
-        if version == 0:
-            rows = db.execute("SELECT id, platform, title, category, raw_json FROM products")
+        labels = {row[1] for row in db.execute("PRAGMA table_info(collection_category_labels)")}
+        if "verified" not in labels:
+            db.execute("ALTER TABLE collection_category_labels ADD COLUMN verified INTEGER NOT NULL DEFAULT 0")
+        if version < 3:
+            db.execute("UPDATE collection_category_labels SET verified=1 WHERE from_page=1")
+            rows = db.execute("SELECT id, platform, title, raw_json FROM products WHERE raw_json<>''")
             for row in rows:
-                save_collection_path(db, row["id"], collection_path(
-                    row["platform"], row["title"], row["raw_json"], legacy_category=row["category"],
-                ))
-        if version < 2:
-            rows = db.execute("SELECT DISTINCT main_key, sub_key, main_label, sub_label FROM product_collection_paths")
-            for row in rows:
-                remember_path_labels(db, CollectionPath(*row))
-            if version == 1:
-                for row in db.execute("SELECT platform, title, category, raw_json FROM products WHERE raw_json<>''"):
-                    path = collection_path(row["platform"], row["title"], row["raw_json"], legacy_category=row["category"])
-                    if path:
-                        remember_path_labels(db, path)
-            db.execute("PRAGMA user_version = 2")
+                save_collection_path(db, row["id"], collection_path(row["platform"], row["title"], row["raw_json"]))
+            db.execute("PRAGMA user_version = 3")
 
 
 def normalize_existing_categories() -> None:

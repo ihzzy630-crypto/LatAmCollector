@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Leida</title>
-  <link rel="stylesheet" href="/static/app.css?v=0.10.13">
-  <script src="/static/review_tools.js?v=0.10.13" defer></script>
-  <script src="/static/app.js?v=0.10.13" defer></script>
+  <link rel="stylesheet" href="/static/app.css?v=0.10.14">
+  <script src="/static/review_tools.js?v=0.10.14" defer></script>
+  <script src="/static/app.js?v=0.10.14" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">跳到内容</a>
@@ -157,12 +157,7 @@
                 <div class="field"><label for="collection-parent">采集大类</label><select id="collection-parent"><option value="">全部采集大类</option></select></div>
                 <div class="field"><label for="collection-child">采集小类</label><select id="collection-child" disabled><option value="">先选采集大类</option></select></div>
               </div>
-              <details class="collection-inspector" id="collection-inspector" hidden>
-                <summary>小类一览和商品示例</summary>
-                <p id="collection-identity" class="muted small"></p>
-                <div id="collection-children" class="collection-children" role="group" aria-label="采集小类一览"></div>
-                <ul id="collection-examples" class="collection-examples" aria-label="已采商品示例" hidden></ul>
-              </details>
+              <p id="collection-status-note" class="muted small collection-status-note"></p>
             </div>
             <div id="listing-periods" class="filter-advanced" hidden>
               <p class="muted small">可以跨年多选。勾选「全年」会包含该年的所有月份。</p>

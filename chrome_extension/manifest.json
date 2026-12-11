@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Leida 助手",
-  "version": "0.10.13",
+  "version": "0.10.14",
   "description": "浏览 Shopee 和 SHEIN 巴西站时自动识别公开商品，保存到本地 Leida。",
   "permissions": ["storage", "tabs"],
   "host_permissions": [

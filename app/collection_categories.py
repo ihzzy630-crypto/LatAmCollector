@@ -3,11 +3,10 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from collections import Counter
 from typing import NamedTuple
 from urllib.parse import unquote, urlparse
 
-from .categories import CATEGORIES, SHOPEE_CATEGORY_IDS, label_key
+from .categories import LABEL_TO_CATEGORY, SHOPEE_CATEGORY_IDS, label_key
 from .discovery import public_storefront_page
 
 SHOPEE_CATEGORY = re.compile(r"/(?:(?P<slug>[^/]+)-cat\.|category/)(?P<ids>\d+(?:\.\d+){0,7})$", re.I)
@@ -17,31 +16,6 @@ NAVIGATION = {"inicio", "home", "pagina inicial", "shopee", "shein", "shein bras
 PATH_FIELDS = ("category_path", "categoryPath", "breadcrumbs", "categories",
                "category_name", "categoryName", "cat_name", "catName", "category_names", "categoryNames",
                "category", "global_cat")
-PRODUCT_TYPES = tuple((label, re.compile(rf"\b(?:{pattern})\b")) for label, pattern in (
-    ("开衫", r"cardigas?|cardigans?|casaquinhos?"),
-    ("连衣裙", r"vestidos?|dresses?"),
-    ("T 恤", r"camisetas?|t shirts?|tees?"),
-    ("衬衫", r"camisas?|shirts?"),
-    ("针织衫", r"sueter(?:es)?|sweaters?|pullover(?:s)?|blusas? de trico"),
-    ("外套", r"jaquetas?|casacos?|jackets?|coats?|blazers?"),
-    ("短裙", r"saias?|skirts?"),
-    ("牛仔裤", r"calcas? jeans|jeans"),
-    ("长裤", r"calcas?|pants|trousers"),
-    ("短裤", r"shorts?|bermudas?"),
-    ("上衣", r"blusas?|blouses?|cropped(?:s)?|tops?"),
-    ("连体裤", r"macac(?:ao|oes|aquinhos?)|jumpsuits?|rompers?"),
-    ("睡衣", r"pijamas?|pajamas?|sleepwear"),
-    ("内衣", r"lingerie|sutias?|calcinha(?:s)?|bras?"),
-    ("笔记本", r"cadernos?|notebooks?"),
-    ("笔和马克笔", r"canetas?|marcadores?|markers?|pens?"),
-    ("床品", r"lencois?|lencol|edredons?|fronhas?|bedding"),
-    ("锅具", r"panelas?|frigideiras?|cookware"),
-    ("保鲜盒和饭盒", r"marmitas?|potes? hermeticos?|caixas? bento"),
-    ("手提包", r"bolsas?|handbags?"),
-    ("运动鞋", r"tenis|sneakers?"),
-    ("耳机", r"fones? de ouvido|headphones?|earbuds?"),
-    ("钻机和电动工具", r"furadeiras?|parafusadeiras?|drills?"),
-))
 
 
 class CollectionPath(NamedTuple):
@@ -54,15 +28,17 @@ class CollectionPath(NamedTuple):
 def clean_label(value: str, title: str = "") -> str:
     name = " ".join(value.split())
     key = label_key(name) if len(name) <= 72 else ""
-    return name if (key and key not in NAVIGATION and not key.isdecimal()
-                    and key != label_key(title) and not re.search(r"[\[\]{}<>]", name)) else ""
+    title_key = label_key(title.split("|", 1)[0])
+    title_fragment = len(key) >= 22 and title_key.startswith(key + " ")
+    return name if (key and key not in NAVIGATION and not key.isdecimal() and key != title_key
+                    and not title_fragment and not re.search(r"[\[\]{}<>]", name)) else ""
 
 
 def category_labels(raw: object, title: str = "", depth: int = 0) -> list[str]:
     if depth > 5:
         return []
     if isinstance(raw, str):
-        return [label for part in re.split(r"[>»›|]", raw[:600]) if (label := clean_label(part, title))]
+        return [label for part in re.split(r"[>»›]", raw[:600]) if (label := clean_label(part, title))]
     if isinstance(raw, list):
         return [label for part in raw[:8] for label in category_labels(part, title, depth + 1)]
     if isinstance(raw, dict):
@@ -81,7 +57,15 @@ def category_metadata(platform: str, raw_json: str | None, title: str) -> tuple[
         return [], []
     nodes = [raw.get(key) for key in ("item_data", "item_basic", "item_card_displayed_asset")] + [raw]
     nodes = [node for node in nodes if isinstance(node, dict)]
-    paths = (category_labels(node.get(key), title) for node in nodes for key in PATH_FIELDS)
+    paths = []
+    for node in nodes:
+        for key in PATH_FIELDS:
+            source = node.get(key)
+            labels = category_labels(source, title)
+            structured = key in ("category_path", "categoryPath", "categories", "category_names", "categoryNames", "global_cat")
+            if labels and (len(labels) > 1 or (structured and isinstance(source, (dict, list)))
+                           or label_key(labels[0]) in LABEL_TO_CATEGORY):
+                paths.append(labels)
     ids = []
     if platform == "shopee":
         for node in nodes:
@@ -122,9 +106,10 @@ def remember_label(db: sqlite3.Connection, scope: str, label: str, from_page: bo
             (scope.startswith("shopee:") and label == SHOPEE_CATEGORY_IDS.get(identifier))):
         return
     db.execute(
-        """INSERT INTO collection_category_labels(scope,label,from_page) VALUES(?,?,?)
-           ON CONFLICT(scope) DO UPDATE SET label=excluded.label, from_page=excluded.from_page
-           WHERE excluded.from_page >= from_page AND (excluded.label<>label OR excluded.from_page>from_page)""",
+        """INSERT INTO collection_category_labels(scope,label,from_page,verified) VALUES(?,?,?,1)
+           ON CONFLICT(scope) DO UPDATE SET label=excluded.label, from_page=excluded.from_page, verified=1
+           WHERE verified=0 OR
+                 (excluded.from_page >= from_page AND (excluded.label<>label OR excluded.from_page>from_page))""",
         (scope, label, from_page),
     )
 
@@ -168,11 +153,8 @@ def category_context_entries(platform: str, context: object, title: str = ""):
 
 def collection_path(
     platform: str, title: str, raw_json: str | None, page_url: str = "", context: object = (),
-    legacy_category: str = "",
 ) -> CollectionPath | None:
     labels, category_ids = category_metadata(platform, raw_json, title)
-    if not labels and legacy_category not in CATEGORIES:
-        labels = category_labels(legacy_category, title)
     current = category_page(platform, page_url)
     if current is None:
         if category_ids:
@@ -218,73 +200,43 @@ def save_collection_path(db: sqlite3.Connection, product_id: int, path: Collecti
         remember_path_labels(db, path)
 
 
-def content_label(examples: list[dict], parent: bool) -> str:
-    if parent:
-        groups = Counter(row["category"] for row in examples if row["category"] not in ("", "未分类"))
-        if groups:
-            return " / ".join(label for label, _ in groups.most_common(2))
-    types = Counter()
-    for row in examples:
-        text = label_key(row["title"][:150])
-        candidates = [(match.start(), index, label) for index, (label, pattern) in enumerate(PRODUCT_TYPES)
-                      if (match := pattern.search(text))]
-        if candidates:
-            types[min(candidates)[2]] += 1
-    if types:
-        return " / ".join(label for label, _ in types.most_common(2))
-    title = " ".join(examples[0]["title"].split()) if examples else ""
-    return (title[:36] + "…" if len(title) > 36 else title) or "待识别商品类目"
-
-
 def collection_facets(db: sqlite3.Connection, catalog: str, where: str, values: list) -> list[dict]:
-    names = dict(db.execute("SELECT scope, label FROM collection_category_labels"))
+    names = dict(db.execute("SELECT scope, label FROM collection_category_labels WHERE verified=1"))
     rows = db.execute(
         f"""WITH matches AS (
-                SELECT c.main_key, c.sub_key, p.id, p.title, p.category, p.monthly_sold
+                SELECT c.main_key, c.sub_key, p.id AS product_id
                     FROM {catalog} AS p JOIN product_collection_paths c ON c.product_id=p.id WHERE {where}
-            ), memberships AS (
-                SELECT DISTINCT main_key, '' AS sub_key, id, title, category, monthly_sold FROM matches
-                UNION ALL SELECT * FROM matches WHERE sub_key<>''
-            ), ranked AS (
-                SELECT *, ROW_NUMBER() OVER (PARTITION BY main_key, sub_key ORDER BY monthly_sold DESC, id DESC) AS rank
-                    FROM memberships
             )
-            SELECT main_key, sub_key, COUNT(*) AS count,
-                   JSON_GROUP_ARRAY(JSON_OBJECT('title', title, 'category', category)) FILTER (WHERE rank<=8) AS examples
-                FROM ranked GROUP BY main_key, sub_key ORDER BY count DESC, main_key, sub_key""",
+            SELECT main_key, '' AS sub_key, COUNT(DISTINCT product_id) AS count FROM matches GROUP BY main_key
+            UNION ALL SELECT main_key, sub_key, COUNT(*) FROM matches WHERE sub_key<>'' GROUP BY main_key, sub_key
+            ORDER BY count DESC, main_key, sub_key""",
         values,
     ).fetchall()
 
     parents = {}
-    children = []
+    children = {}
     for row in rows:
         parent, child = row["main_key"], row["sub_key"]
-        examples = json.loads(row["examples"])
         if child:
             scopes = shopee_scopes(parent, child)
             fragments = [names.get(scope, "") for scope in scopes]
-            saved = names.get(parent + "|" + child, "")
-            label = saved or " › ".join(fragment for fragment in fragments if fragment)
-            named = bool(saved or (fragments and fragments[-1]))
+            label = names.get(parent + "|" + child)
+            if not label and fragments and fragments[-1]:
+                label = " › ".join(fragment for fragment in fragments if fragment)
+            if label:
+                children.setdefault(parent, []).append({"key": child, "label": label, "count": row["count"], "named": True})
         else:
-            label = names.get(parent, "")
-            named = bool(label)
-        content = "" if named else content_label(examples, not child)
-        if content and label:
-            label += " › " + content
-        elif content:
-            label = content
-        facet = {
-            "key": child or parent, "label": label, "count": row["count"],
-            "named": named, "examples": list(dict.fromkeys(row["title"] for row in examples))[:3],
-        }
-        if child:
-            children.append((parent, facet))
-        else:
-            parents[parent] = {**facet, "children": []}
-    for parent, child_facet in children:
-        parents[parent]["children"].append(child_facet)
-    return list(parents.values())
+            parents[parent] = {"key": parent, "label": names.get(parent, ""), "count": row["count"]}
+    facets = []
+    for key, parent in parents.items():
+        subcategories = children.get(key, [])
+        if parent["label"] or subcategories:
+            identifier = key.split(":")[-1]
+            facets.append({
+                **parent, "label": parent["label"] or (f"平台类目 {identifier}" if identifier.isdecimal() else "平台类目"),
+                "named": bool(parent["label"]), "children": subcategories,
+            })
+    return facets
 
 
 def attach_collection_paths(
@@ -296,9 +248,14 @@ def attach_collection_paths(
     paths = {facet["key"]: (facet, {entry["key"]: entry for entry in facet["children"]}) for facet in facets or []}
     placeholders = ",".join("?" for _ in ids)
     for row in db.execute(
-        f"""SELECT product_id, main_key, sub_key FROM product_collection_paths
+        f"""SELECT product_id, main_key, sub_key FROM product_collection_paths AS c
             WHERE product_id IN ({placeholders})
-            ORDER BY (main_key=? AND sub_key=?) DESC, (main_key=?) DESC, (sub_key<>'') DESC, main_label, sub_label""",
+            ORDER BY (main_key=? AND sub_key=?) DESC, (main_key=?) DESC,
+                EXISTS(SELECT 1 FROM collection_category_labels AS l WHERE l.verified=1 AND c.sub_key<>''
+                    AND (l.scope=c.main_key||'|'||c.sub_key OR
+                        (c.main_key LIKE 'shopee:%' AND l.scope='shopee:'||c.sub_key))) DESC,
+                EXISTS(SELECT 1 FROM collection_category_labels AS l WHERE l.scope=c.main_key AND l.verified=1) DESC,
+                main_label, sub_label""",
         [*ids, parent, child, parent],
     ):
         item = ids[row["product_id"]]

@@ -167,7 +167,7 @@ class CategoryApiTests(unittest.TestCase):
         items = self.client.get("/api/products?collection_parent=shein:2030&collection_child=2219").json()["items"]
         self.assertEqual([item["collection_path"] for item in items], [["Roupas Femininas", "Cardigãs"]])
 
-    def test_id_only_inventory_gets_product_examples_and_reuses_names_across_filters(self):
+    def test_id_only_inventory_is_hidden_until_named_and_reuses_names_across_filters(self):
         with database.connect() as db:
             db.executemany(
                 """INSERT INTO products(item_id, shop_id, title, category, price, raw_json)
@@ -182,15 +182,8 @@ class CategoryApiTests(unittest.TestCase):
             db.execute("PRAGMA user_version=0")
         database.initialize()
         filters = {"platform": "shopee", "category": "女装服装", "min_price": 31}
-        parent, = self.client.get("/api/products", params=filters).json()["collection_paths"]
-        self.assertEqual((parent["key"], parent["label"], parent["named"], parent["count"]), (
-            "shopee:100017", "女装服装", False, 2,
-        ))
-        cardigan, shirt = parent["children"]
-        self.assertEqual((cardigan["label"], cardigan["named"], cardigan["examples"]), (
-            "开衫", False, ["Women's Plus Size Cardigan Blouse"],
-        ))
-        self.assertEqual((shirt["label"], shirt["named"]), ("T 恤", False))
+        before = self.client.get("/api/products", params=filters).json()
+        self.assertEqual((before["collection_paths"], before["total"]), ([], 2))
 
         base = "https://shopee.com.br/"
         response = self.client.post("/api/capture", json={
@@ -204,8 +197,8 @@ class CategoryApiTests(unittest.TestCase):
             "payload": {"items": [{"itemid": 5553, "shopid": 12, "name": "Cardigã em oferta", "price_brl": 20}]},
         })
         self.assertEqual(response.status_code, 200)
-        data = self.client.get("/api/products", params={**filters, "collection_parent": parent["key"],
-                                                        "collection_child": shirt["key"]}).json()
+        data = self.client.get("/api/products", params={**filters, "collection_parent": "shopee:100017",
+                                                        "collection_child": "100017.91002"}).json()
         [parent] = data["collection_paths"]
         self.assertEqual((parent["label"], parent["named"], parent["count"]), ("Roupas Femininas", True, 2))
         self.assertEqual([(c["label"], c["named"]) for c in parent["children"]], [
@@ -214,3 +207,35 @@ class CategoryApiTests(unittest.TestCase):
         [item] = data["items"]
         self.assertEqual(item["collection_path"], ["Roupas Femininas", "Camisetas"])
         self.assertTrue(item["collection_path_named"])
+
+    def test_upgrade_hides_stale_title_labels_and_same_named_children_keep_separate_members(self):
+        with database.connect() as db:
+            db.execute("PRAGMA user_version=2")
+            db.executemany(
+                """INSERT INTO products(item_id,shop_id,title,category,raw_json)
+                   VALUES (?, '12', ?, '家居百货', ?)""",
+                [
+                    ("8001", "Kit 4 Capa De Cadeira Malha com Elástico", '{"category_name":"Kit 4 Capa De Cadeira Malha"}'),
+                    ("8002", "Capa de linho", '{"global_cat":{"catid":[8000,8002],"names":["Decoração","Capas"]}}'),
+                    ("8003", "Capa de algodão", '{"global_cat":{"catid":[8000,8003],"names":["Decoração","Capas"]}}'),
+                ],
+            )
+            product_id = db.execute("SELECT id FROM products WHERE item_id='8001'").fetchone()[0]
+            db.execute("UPDATE products SET is_favorite=1,note='保留' WHERE id=?", (product_id,))
+            db.execute("""INSERT INTO product_collection_paths(product_id,main_key,sub_key,main_label,sub_label)
+                VALUES (?,'shopee:8000','8000.8001','Decoração','Kit 4 Capa De Cadeira Malha')""", (product_id,))
+            db.execute("""INSERT INTO collection_category_labels(scope,label,from_page)
+                VALUES ('shopee:8000.8001','Kit 4 Capa De Cadeira Malha',0)""")
+            db.execute("ALTER TABLE collection_category_labels DROP COLUMN verified")
+        database.initialize()
+        data = self.client.get("/api/products?category=家居百货").json()
+        [parent] = data["collection_paths"]
+        self.assertEqual(parent["count"], 3)
+        self.assertEqual([(c["key"], c["label"], c["count"]) for c in parent["children"]], [
+            ("8000.8002", "Capas", 1), ("8000.8003", "Capas", 1),
+        ])
+        for key, item_id in [("8000.8002", "8002"), ("8000.8003", "8003")]:
+            match = self.client.get("/api/products", params={"collection_parent": parent["key"], "collection_child": key}).json()
+            self.assertEqual([item["item_id"] for item in match["items"]], [item_id])
+        previous = next(item for item in data["items"] if item["item_id"] == "8001")
+        self.assertEqual((previous["note"], previous["is_favorite"], previous["collection_path"]), ("保留", 1, ["Decoração"]))

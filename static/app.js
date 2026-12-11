@@ -389,15 +389,22 @@ function renderCollectionFilters() {
   });
   for (const [select, blankLabel, facets] of [
     [parent, "全部采集大类", parentOptions],
-    [child, current?.children.length ? "全部采集小类" : parent.value ? "暂无小类记录" : "先选采集大类", current?.children || []]
+    [child, current?.children.length ? "全部采集小类" : parent.value ? "小类名称待确认" : "先选采集大类", current?.children || []]
   ]) {
     const key = select.value;
     const label = select.selectedOptions[0]?.dataset.label;
     const options = [new Option(blankLabel, "")];
+    const names = new Map();
     for (const facet of facets) {
-      const kind = facet.named ? "" : " · 商品内容";
-      const option = new Option(`${facet.label}${kind}（${number(facet.count)}）`, facet.key);
-      option.dataset.label = facet.label;
+      const name = facet.label.toLocaleLowerCase();
+      names.set(name, (names.get(name) || 0) + 1);
+    }
+    for (const facet of facets) {
+      const duplicate = names.get(facet.label.toLocaleLowerCase()) > 1;
+      const scope = /\d+(?:\.\d+)*$/.exec(facet.key)?.[0] || facet.key.split(":").at(-1);
+      const caption = duplicate ? `${facet.label} · ${scope}` : facet.label;
+      const option = new Option(`${caption}（${number(facet.count)}）`, facet.key);
+      option.dataset.label = caption;
       options.push(option);
     }
     if (key && label && !facets.some(facet => facet.key === key)) {
@@ -409,35 +416,9 @@ function renderCollectionFilters() {
     select.value = key;
   }
   child.disabled = !child.value && !current?.children.length;
-  renderCollectionInspector(current, child.value);
-}
-
-function renderCollectionInspector(parent, selectedChild) {
-  const inspector = byId("collection-inspector");
-  inspector.hidden = !parent;
-  if (!parent || !inspector.open) return;
-  const selected = parent.children.find(child => child.key === selectedChild);
-  const identity = byId("collection-identity");
-  const examples = byId("collection-examples");
-  const buttons = byId("collection-children");
-  buttons.innerHTML = parent.children.map(child =>
-    `<button type="button" class="collection-child" data-collection-child="${escapeHtml(child.key)}"
-        aria-pressed="${child.key === selectedChild}" title="${escapeHtml(child.examples.join(" / "))}">
-        <span>${escapeHtml(child.label)}</span><small>${child.named ? "" : "商品内容 · "}${number(child.count)} 件</small>
-      </button>`
-  ).join("");
-  buttons.hidden = !parent.children.length;
-  const missing = parent.children.filter(child => !child.named).length;
-  const hint = missing ? ` · ${number(missing)} 个按已采商品内容显示` : "";
-  const current = selected || parent;
-  const source = current.named ? "平台类目名称" : "按已采商品内容概括，平台名称待补";
-  const code = current.key.split(":").at(-1);
-  const identifier = /^\d+(?:\.\d+)*$/.test(code) ? ` · 类目编号 ${code}` : "";
-  identity.textContent = selected ? `${source}${identifier} · 已采商品示例`
-    : parent.children.length ? `${number(parent.children.length)} 个采集小类${hint}`
-    : `暂无小类记录 · ${source}${identifier} · 已采商品示例`;
-  examples.hidden = (parent.children.length > 0 && !selected) || !current.examples.length;
-  examples.innerHTML = examples.hidden ? "" : current.examples.map(title => `<li>${escapeHtml(title)}</li>`).join("");
+  byId("collection-status-note").textContent = parentOptions.length && (!current || current.children.length)
+    ? "按已确认的采集类目筛选。同名小类会显示类目编号。"
+    : "类目名称待确认的商品可以继续用「品类」和关键词筛选。";
 }
 
 function renderListingPeriods() {
@@ -551,12 +532,12 @@ function growthEvidence(product) {
 }
 
 function collectionPath(product) {
-  if (product.collection_path) return { label: product.collection_path.join(" › "), named: product.collection_path_named };
+  if (product.collection_path) return product.collection_path.join(" › ");
   const [parentKey, childKey] = product.collection_path_keys || [];
   const parent = products.collectionPathIndex.get(parentKey);
-  if (!parent) return { label: "", named: false };
+  if (!parent) return "";
   const child = parent.children.find(entry => entry.key === childKey);
-  return { label: child ? parent.label + " › " + child.label : parent.label, named: parent.named && (!child || child.named) };
+  return child ? parent.label + " › " + child.label : parent.label;
 }
 
 function estimatedTurnover(product, metric) {
@@ -658,7 +639,7 @@ async function showProductQuickDetails(product) {
     <dl class="card-facts">
       <div><dt>商品 ID</dt><dd>${escapeHtml(product.item_id)}</dd></div>
       <div><dt>上架时间</dt><dd>${escapeHtml(listingLabel(product))}</dd></div>
-      ${path.label ? `<div><dt>采集类目</dt><dd>${escapeHtml(path.label)}${path.named ? "" : ' <span class="collection-source">商品内容</span>'}</dd></div>` : ""}
+      ${path ? `<div><dt>采集类目</dt><dd>${escapeHtml(path)}</dd></div>` : ""}
       <div><dt>估算累计销额</dt><dd>${estimatedTurnover(product, "historical")}</dd></div>
       <div><dt>估算月销额</dt><dd>${estimatedTurnover(product, "monthly")}</dd></div>
     </dl>
@@ -689,8 +670,7 @@ function productRow(product, metric) {
         ${product.note ? `<span class="cell-detail product-row-note" title="${escapeHtml(product.note)}">备注 · ${escapeHtml(product.note)}</span>` : ""}
       </div>
     </div></td>
-    <td>${productCategory(product)}${path.label ? `<span class="cell-detail">${escapeHtml(path.label)}
-      ${path.named ? "" : '<span class="collection-source">商品内容</span>'}</span>` : ""}
+    <td>${productCategory(product)}${path ? `<span class="cell-detail">${escapeHtml(path)}</span>` : ""}
       <span class="cell-detail" title="巴西利亚时间">${escapeHtml(listingLabel(product))}</span></td>
     <td>${productPrice(product)}</td>
     <td>${salesMarkup(product, "monthly", true)}</td><td>${salesMarkup(product, "historical", true)}</td>
@@ -1343,17 +1323,6 @@ byId("collection-parent").addEventListener("change", () => {
   loadProducts();
 });
 byId("collection-child").addEventListener("change", () => loadProducts());
-byId("collection-inspector").addEventListener("toggle", () => {
-  const parent = products.collectionPathIndex.get(byId("collection-parent").value);
-  renderCollectionInspector(parent, byId("collection-child").value);
-});
-byId("collection-children").addEventListener("click", event => {
-  const button = event.target.closest("[data-collection-child]");
-  if (!button) return;
-  const select = byId("collection-child");
-  select.value = select.value === button.dataset.collectionChild ? "" : button.dataset.collectionChild;
-  loadProducts();
-});
 byId("product-page-size").addEventListener("change", event => {
   products.pageSize = Number(event.target.value);
   try { localStorage.setItem("latam-product-page-size", event.target.value); } catch { /* Keep the in-memory setting. */ }

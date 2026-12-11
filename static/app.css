@@ -487,15 +487,7 @@ select { text-overflow: ellipsis; }
 .star-track { position: relative; display: inline-block; color: #b1bcb4; }
 .star-fill { position: absolute; inset: 0 auto 0 0; color: #8b5706; overflow: hidden; }
 .collection-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 10px; max-width: 620px; }
-.collection-inspector { margin-top: 9px; padding: 9px 12px; background: var(--subtle); border: 1px solid var(--border); border-radius: 8px; }
-.collection-inspector summary { cursor: pointer; font-size: 12px; font-weight: 600; }
-.collection-inspector p { margin: 5px 0 0; }
-.collection-children { display: flex; flex-wrap: wrap; gap: 5px; max-height: 135px; overflow: auto; margin-top: 7px; }
-.collection-child { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0 7px; padding: 4px 8px;
-  border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--ink); text-align: left; cursor: pointer; }
-.collection-child:hover, .collection-child[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); }
-.collection-child small, .collection-source { color: var(--muted); font-size: 10px; }
-.collection-examples { margin: 6px 0 0; padding-inline-start: 18px; font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
+.collection-status-note { margin-top: 6px; }
 .card-facts { display: grid; row-gap: 4px; margin: 9px 0; padding: 8px 0; border-top: 1px solid var(--border); font-size: 11px; }
 .card-facts div { display: grid; grid-template-columns: minmax(62px, .76fr) minmax(0, 1.24fr); gap: 4px; align-items: baseline; }
 .card-facts dt { color: var(--muted); }
