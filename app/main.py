@@ -45,7 +45,7 @@ from .review_capture import reconcile_review_identity, review_target
 PLATFORM_HOST = "127.0.0.1"
 PLATFORM_PORT = 8765
 PLATFORM_URL = f"http://{PLATFORM_HOST}:{PLATFORM_PORT}"
-APP_VERSION = "0.10.12"
+APP_VERSION = "0.10.13"
 
 
 def resource_path(relative: str) -> Path:
@@ -179,6 +179,18 @@ def product_query(params: dict[str, Any]) -> tuple[str, list[Any]]:
     if months:
         where.append("substr(listing_time(created_at), 1, 7) IN (" + ",".join("?" for _ in months) + ")")
         values.extend(months)
+    periods = set(str(params.get("listing_periods") or "").split(","))
+    period_filters = []
+    for size, pattern in [(4, r"[0-9]{4}"), (7, r"[0-9]{4}-(?:0[1-9]|1[0-2])")]:
+        matching = sorted(period for period in periods if re.fullmatch(pattern, period))
+        if matching:
+            placeholders = ",".join("?" for _ in matching)
+            period_filters.append(f"substr(listing_time(created_at), 1, {size}) IN ({placeholders})")
+            values.extend(matching)
+    if "unknown" in periods:
+        period_filters.append("listing_time(created_at) IS NULL")
+    if period_filters:
+        where.append("(" + " OR ".join(period_filters) + ")")
     if params.get("min_price") not in (None, ""):
         where.append("price >= ?")
         values.append(float(params["min_price"]))
@@ -284,6 +296,15 @@ def enrich_product(item: dict[str, Any]) -> dict[str, Any]:
     return item
 
 
+PRODUCT_SUMMARY_COLUMNS = """
+    id, platform, item_id, title, category, category_origin, price, price_delta, rating,
+    historical_sold, historical_sold_text, historical_sold_estimated, historical_sold_delta,
+    monthly_sold, monthly_sold_text, monthly_sold_estimated, monthly_sold_delta, review_count,
+    created_at, shop_name, shop_location, product_url, image_url, capture_count, is_favorite, note,
+    collection_status, first_seen_at, listing_source
+"""
+
+
 @app.get("/api/products")
 def products(
     platform: str = "",
@@ -291,6 +312,7 @@ def products(
     year: str = "",
     years: str = "",
     months: str = "",
+    listing_periods: str = "",
     min_price: str = "",
     max_price: str = "",
     sales_metric: str = "monthly",
@@ -312,6 +334,8 @@ def products(
     sort_dir: str = "desc",
     page: int = 1,
     page_size: int = 50,
+    compact: bool = False,
+    include_facets: bool = True,
 ):
     page = max(page, 1)
     page_size = min(max(page_size, 1), 200)
@@ -320,11 +344,14 @@ def products(
     params = {**locals(), "discovered_since": cutoff if discovery == "recent" else ""}
     where, values = product_query(params)
     facet_where, facet_values = product_query({**params, "category": ""})
-    listing_where, listing_values = product_query({**params, "months": ""})
+    listing_where, listing_values = product_query({**params, "months": "", "listing_periods": ""})
     collection_where, collection_values = product_query({**params, "collection_parent": "", "collection_child": ""})
     catalog = "products"
+    columns = PRODUCT_SUMMARY_COLUMNS if compact else "*"
     if discovery == "growth":
         catalog = f"({GROWTH_CATALOG})"
+        if compact:
+            columns += ", growth_delta, growth_estimated, growth_from_sold, growth_to_sold, growth_started_at, growth_observed_at"
         bounds = [cutoff[:10], cutoff] * 2
         values = bounds + values
         facet_values = bounds + facet_values
@@ -343,19 +370,25 @@ def products(
         "price_changed": "price_changed_at",
     }
     direction = "ASC" if sort_dir.lower() == "asc" else "DESC"
+    facets = {}
+    paths = None
     with connect() as db:
         db.execute("BEGIN")
-        counts = category_counts(db, facet_where, facet_values, catalog)
-        paths = collection_facets(db, catalog, collection_where, collection_values)
-        listings = db.execute(
-            f"""SELECT substr(listing_time(created_at), 1, 7) AS month, COUNT(*) AS count
-                FROM {catalog} WHERE {listing_where} GROUP BY month ORDER BY month DESC""",
-            listing_values,
-        ).fetchall()
+        if include_facets:
+            paths = collection_facets(db, catalog, collection_where, collection_values)
+            listings = db.execute(
+                f"""SELECT substr(listing_time(created_at), 1, 7) AS month, COUNT(*) AS count
+                    FROM {catalog} WHERE {listing_where} GROUP BY month ORDER BY month DESC""",
+                listing_values,
+            )
+            facets = {
+                "category_groups": CATEGORY_GROUPS, "category_counts": category_counts(db, facet_where, facet_values, catalog),
+                "listing_months": [dict(row) for row in listings], "collection_paths": paths,
+            }
         total = db.execute(f"SELECT COUNT(*) FROM {catalog} WHERE {where}", values).fetchone()[0]
         page = min(page, max(1, (total + page_size - 1) // page_size))
         if sort_by == "opportunity":
-            all_rows = [enrich_product(dict(row)) for row in db.execute(f"SELECT * FROM {catalog} WHERE {where}", values)]
+            all_rows = [enrich_product(dict(row)) for row in db.execute(f"SELECT {columns} FROM {catalog} WHERE {where}", values)]
             all_rows.sort(key=lambda row: (row["opportunity_score"], row["monthly_sold"], row["id"]), reverse=direction == "DESC")
             items = all_rows[(page - 1) * page_size:page * page_size]
         else:
@@ -365,18 +398,24 @@ def products(
                 order_column = sort_columns.get(sort_by, "monthly_sold")
                 order = f"{order_column} {direction}"
             rows = db.execute(
-                f"SELECT * FROM {catalog} WHERE {where} ORDER BY {order}, id DESC LIMIT ? OFFSET ?",
+                f"SELECT {columns} FROM {catalog} WHERE {where} ORDER BY {order}, id DESC LIMIT ? OFFSET ?",
                 values + [page_size, (page - 1) * page_size],
             ).fetchall()
             items = [enrich_product(dict(row)) for row in rows]
         attach_collection_paths(db, items, collection_parent, collection_child, paths)
-        attach_product_trends(db, items)
-    return {
-        "total": total, "page": page, "page_size": page_size, "items": items,
-        "category_groups": CATEGORY_GROUPS, "category_counts": counts,
-        "listing_months": [dict(row) for row in listings],
-        "collection_paths": paths,
-    }
+        if not compact:
+            attach_product_trends(db, items)
+    return {"total": total, "page": page, "page_size": page_size, "items": items, **facets}
+
+
+@app.get("/api/products/{product_id}/trend")
+def product_trend(product_id: int):
+    item: dict[str, Any] = {"id": product_id}
+    with connect() as db:
+        if db.execute("SELECT 1 FROM products WHERE id=?", (product_id,)).fetchone() is None:
+            raise HTTPException(404, "商品不存在")
+        attach_product_trends(db, [item])
+    return {"trend": item.get("trend")}
 
 
 @app.get("/api/product-options")

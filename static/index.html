@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Leida</title>
-  <link rel="stylesheet" href="/static/app.css?v=0.10.12">
-  <script src="/static/review_tools.js?v=0.10.12" defer></script>
-  <script src="/static/app.js?v=0.10.12" defer></script>
+  <link rel="stylesheet" href="/static/app.css?v=0.10.13">
+  <script src="/static/review_tools.js?v=0.10.13" defer></script>
+  <script src="/static/app.js?v=0.10.13" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">跳到内容</a>
@@ -141,50 +141,50 @@
               <div class="field"><label for="min-price">最低价格（R$）</label><input id="min-price" type="number" min="0" step="any" value="32" placeholder="不限"></div>
               <div class="field"><label for="min-sales" id="min-sales-label">最低月销量</label><input id="min-sales" type="number" min="0" value="1000" placeholder="不限"></div>
             </div>
-            <div class="filter-grid collection-filters">
-              <div class="field"><label for="collection-parent">采集大类</label><select id="collection-parent"><option value="">全部采集大类</option></select></div>
-              <div class="field"><label for="collection-child">采集小类</label><select id="collection-child" disabled><option value="">先选采集大类</option></select></div>
-            </div>
-            <div class="collection-inspector" id="collection-inspector" hidden>
-              <p id="collection-identity" class="muted small"></p>
-              <div id="collection-children" class="collection-children" role="group" aria-label="采集小类一览"></div>
-              <ul id="collection-examples" class="collection-examples" aria-label="已采商品示例" hidden></ul>
-            </div>
             <div class="filter-tools">
-              <button class="btn disclosure" type="button" data-disclosure="product-advanced" aria-controls="product-advanced" aria-expanded="false">更多筛选 <span class="chevron" aria-hidden="true"></span></button>
+              <div class="actions filter-disclosures">
+                <button class="btn disclosure" type="button" data-disclosure="collection-filter-panel" aria-controls="collection-filter-panel" aria-expanded="false">采集类目 <span class="chevron" aria-hidden="true"></span></button>
+                <button class="btn disclosure" type="button" data-disclosure="listing-periods" aria-controls="listing-periods" aria-expanded="false">上架时间 <span id="listing-period-summary" class="muted small"></span><span class="chevron" aria-hidden="true"></span></button>
+                <button class="btn disclosure" type="button" data-disclosure="product-advanced" aria-controls="product-advanced" aria-expanded="false">更多筛选 <span class="chevron" aria-hidden="true"></span></button>
+              </div>
               <div class="actions">
                 <button class="btn secondary" type="button" id="clear-product-filters">清空</button>
                 <button class="btn" type="submit">应用筛选</button>
+              </div>
+            </div>
+            <div id="collection-filter-panel" class="filter-advanced" hidden>
+              <div class="filter-grid collection-filters">
+                <div class="field"><label for="collection-parent">采集大类</label><select id="collection-parent"><option value="">全部采集大类</option></select></div>
+                <div class="field"><label for="collection-child">采集小类</label><select id="collection-child" disabled><option value="">先选采集大类</option></select></div>
+              </div>
+              <details class="collection-inspector" id="collection-inspector" hidden>
+                <summary>小类一览和商品示例</summary>
+                <p id="collection-identity" class="muted small"></p>
+                <div id="collection-children" class="collection-children" role="group" aria-label="采集小类一览"></div>
+                <ul id="collection-examples" class="collection-examples" aria-label="已采商品示例" hidden></ul>
+              </details>
+            </div>
+            <div id="listing-periods" class="filter-advanced" hidden>
+              <p class="muted small">可以跨年多选。勾选「全年」会包含该年的所有月份。</p>
+              <div id="listing-period-options" class="listing-period-options" role="group" aria-label="上架年份和月份"></div>
+              <div class="actions listing-period-actions">
+                <button class="btn secondary small" id="clear-listing-periods" type="button">清除选择</button>
+                <button class="btn small" id="apply-listing-periods" type="submit">应用时间筛选</button>
               </div>
             </div>
             <div id="product-advanced" class="filter-advanced" hidden>
               <div class="filter-grid advanced-grid">
                 <div class="field"><label for="max-price">最高价格（R$）</label><input id="max-price" type="number" min="0" step="any" placeholder="不限"></div>
                 <div class="field"><label for="sales-metric">销量口径</label><select id="sales-metric"><option value="monthly">月销量</option><option value="historical">累计销量</option></select></div>
-                <div class="field"><label for="max-sales">最高销量</label><input id="max-sales" type="number" min="0" placeholder="不限"></div>
                 <div class="field"><label for="sales-quality">销量可信度</label><select id="sales-quality"><option value="">全部</option><option value="exact">只看精确值</option><option value="estimated">只看估算档位</option></select></div>
-                <div class="field"><label for="min-growth">本次最低增长</label><input id="min-growth" type="number" placeholder="如 100"></div>
                 <div class="field"><label for="min-rating">最低评分</label><input id="min-rating" type="number" min="0" max="5" step="any" placeholder="如 4.5"></div>
                 <div class="field"><label for="min-reviews">最低评论数</label><input id="min-reviews" type="number" min="0" placeholder="如 100"></div>
                 <div class="field"><label for="location">店铺所在地</label><select id="location"><option value="">全部地区</option></select></div>
-                <fieldset class="field year-field">
-                  <legend>上架年份（可多选）</legend>
-                  <div class="year-picks">
-                    <label><input class="product-year" type="checkbox" value="2024" checked>2024</label>
-                    <label><input class="product-year" type="checkbox" value="2025" checked>2025</label>
-                    <label><input class="product-year" type="checkbox" value="2026" checked>2026</label>
-                  </div>
-                </fieldset>
                 <div class="field"><label for="favorite">收藏</label><select id="favorite"><option value="">全部商品</option><option value="1">只看收藏</option></select></div>
                 <div class="field"><label for="image-state">商品图片</label><select id="image-state"><option value="">全部商品</option><option value="with">只看有图</option><option value="missing">只看缺图</option></select></div>
               </div>
               <p class="filter-note">公开销量为「1千+」等档位时，以档位下限标为估算。重复采集后可查看变化。</p>
             </div>
-            <details class="listing-comparison" id="listing-comparison">
-              <summary>上架月份对比 <span class="muted small" id="listing-month-summary"></span></summary>
-              <p class="muted small">按巴西利亚时间统计。勾选多个月份可一起查看，商品卡片和表格会显示平台提供的上架日期和时间。</p>
-              <div class="listing-months" id="listing-months" role="group" aria-label="选择上架月份"></div>
-            </details>
             <div id="product-filter-summary" class="filter-summary" aria-label="已应用的筛选" hidden></div>
           </form>
 
@@ -195,6 +195,9 @@
               </div>
               <div class="actions result-controls">
                 <button class="btn secondary favorite-scope" id="favorite-scope" type="button" aria-pressed="false"><span aria-hidden="true">★</span> 只看收藏</button>
+                <label class="inline-control" for="product-page-size">每页
+                  <select id="product-page-size"><option value="50">50 件</option><option value="100">100 件</option></select>
+                </label>
                 <label class="inline-control" for="sort-by">排序
                   <select id="sort-by">
                     <option value="monthly_sold">月销量</option><option value="historical_sold">累计销量</option>
@@ -406,6 +409,14 @@
         <button class="btn" type="submit">保存</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="product-quick-details" class="editor price-history" aria-labelledby="product-quick-details-title">
+    <header class="panel-head">
+      <h2 id="product-quick-details-title">商品详情</h2>
+      <button type="button" class="btn secondary small" data-close="product-quick-details">关闭</button>
+    </header>
+    <div class="panel-body" id="product-quick-details-body"></div>
   </dialog>
 
   <dialog id="price-history" class="editor price-history" aria-labelledby="price-history-title">

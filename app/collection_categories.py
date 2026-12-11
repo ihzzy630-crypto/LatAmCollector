@@ -288,12 +288,12 @@ def collection_facets(db: sqlite3.Connection, catalog: str, where: str, values: 
 
 
 def attach_collection_paths(
-    db: sqlite3.Connection, items: list[dict], parent: str, child: str, facets: list[dict],
+    db: sqlite3.Connection, items: list[dict], parent: str, child: str, facets: list[dict] | None,
 ) -> None:
     if not items:
         return
     ids = {item["id"]: item for item in items}
-    paths = {facet["key"]: (facet, {entry["key"]: entry for entry in facet["children"]}) for facet in facets}
+    paths = {facet["key"]: (facet, {entry["key"]: entry for entry in facet["children"]}) for facet in facets or []}
     placeholders = ",".join("?" for _ in ids)
     for row in db.execute(
         f"""SELECT product_id, main_key, sub_key FROM product_collection_paths
@@ -302,7 +302,10 @@ def attach_collection_paths(
         [*ids, parent, child, parent],
     ):
         item = ids[row["product_id"]]
-        if "collection_path" in item or row["main_key"] not in paths:
+        if "collection_path_keys" in item:
+            continue
+        item["collection_path_keys"] = [row["main_key"], row["sub_key"]]
+        if row["main_key"] not in paths:
             continue
         main, children = paths[row["main_key"]]
         sub = children.get(row["sub_key"])

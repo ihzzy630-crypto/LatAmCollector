@@ -33,8 +33,9 @@ const priceSources = { card: "网页标价", detail: "商品详情", list: "商�
 
 const products = {
   page: 1, pages: 1, items: [], request: 0, categoryGroups: [], entry: "", discovery: "",
-  listingMonths: new Set(),
-  collectionPaths: [],
+  pageSize: 50, facetKey: "", controller: null,
+  listingGroups: [], listingPeriods: new Set(), pendingPeriods: new Set(),
+  collectionPaths: [], collectionPathIndex: new Map(),
   view: "cards"
 };
 const reviews = { page: 1, pages: 1, scope: "", request: 0, keyword: null };
@@ -42,15 +43,19 @@ let currentPage = "dashboard";
 let lastCapture = null;
 let editingProduct = null;
 let priceHistoryRequest = 0;
+let productDetailsRequest = 0;
+let activeProductDetails = null;
 let monthlyPrices = new Map();
 let toastTimer;
 
 try {
   const view = localStorage.getItem("latam-product-view");
   if (view === "table" || view === "cards") products.view = view;
+  if (localStorage.getItem("latam-product-page-size") === "100") products.pageSize = 100;
 } catch {
   // The view still works when the browser disallows local storage.
 }
+byId("product-page-size").value = String(products.pageSize);
 
 function webUrl(value) {
   try {
@@ -257,31 +262,30 @@ function readField(id) {
 
 function productParams(page) {
   const filterIds = ["q", "platform", "category", "min-price", "max-price", "sales-metric", "sales-quality", "min-sales",
-    "max-sales", "min-growth", "min-rating", "min-reviews", "location", "favorite", "image-state", "collection-status",
+    "min-rating", "min-reviews", "location", "favorite", "image-state", "collection-status",
     "collection-parent", "collection-child", "sort-by"];
-  const params = new URLSearchParams({ page, page_size: 50 });
+  const params = new URLSearchParams({ page, page_size: products.pageSize, compact: "true" });
   for (const id of filterIds) params.set(id.replaceAll("-", "_"), readField(id));
-  params.set("years", [...document.querySelectorAll(".product-year:checked")].map(box => box.value).join(","));
-  params.set("months", [...products.listingMonths].sort().join(","));
+  params.set("listing_periods", [...products.listingPeriods].sort().join(","));
   if (products.discovery) params.set("discovery", products.discovery);
   return params;
 }
 
-function resetProductFilters({ defaults = false, allYears = false } = {}) {
+function resetProductFilters({ defaults = false } = {}) {
   byId("product-filter").reset();
-  products.listingMonths.clear();
+  products.listingPeriods.clear();
+  products.pendingPeriods.clear();
   if (!defaults) {
     byId("min-price").value = "";
     byId("min-sales").value = "";
   }
-  if (allYears) document.querySelectorAll(".product-year").forEach(box => { box.checked = false; });
   const sort = { recent: "first_seen", growth: "discovery_growth", price: "price_changed" };
   byId("sort-by").value = sort[products.discovery] || "monthly_sold";
   updateSalesLabel();
 }
 
 function clearProductFilters() {
-  resetProductFilters({ allYears: Boolean(products.discovery) });
+  resetProductFilters();
   byId("workspace-query").value = "";
   if (products.entry) {
     products.entry = products.discovery ? "discovery=" + products.discovery : "";
@@ -302,7 +306,7 @@ function applyProductEntry(params) {
   products.entry = key;
   products.discovery = entry.get("discovery") || "";
   renderDiscoveryView();
-  resetProductFilters({ defaults: !key, allYears: Boolean(key) });
+  resetProductFilters({ defaults: !key });
   byId("q").value = entry.get("q") || "";
   byId("workspace-query").value = byId("q").value;
   byId("favorite").value = entry.get("favorite") === "1" ? "1" : "";
@@ -329,15 +333,16 @@ function renderDiscoveryView() {
 }
 
 function renderProductFilterSummary(params) {
+  const selectedPeriods = params.get("listing_periods").split(",").filter(Boolean);
+  const dateFilter = selectedPeriods.length > 3 ? `已选 ${selectedPeriods.length} 项`
+    : selectedPeriods.map(value => value === "unknown" ? "时间未知" : value).join(" / ");
   const conditions = [
     ["q", "搜索", params.get("q")], ["platform", "平台", platformName(params.get("platform"))],
     ["category", "品类", params.get("category")], ["min-price", "价格 ≥ R$", params.get("min_price")],
     ...["collection-parent", "collection-child"].map(id => [id, "", byId(id).selectedOptions[0]?.dataset.label]),
     ["max-price", "价格 ≤ R$", params.get("max_price")],
     ["min-sales", params.get("sales_metric") === "historical" ? "累计销 ≥" : "月销 ≥", params.get("min_sales")],
-    ["max-sales", "销量 ≤", params.get("max_sales")], ["years", "上架", params.get("years").replaceAll(",", " / ")],
-    ["months", "上架月份", params.get("months").replaceAll(",", " / ")],
-    ["min-growth", "增长 ≥", params.get("min_growth")], ["min-rating", "评分 ≥", params.get("min_rating")],
+    ["listing-periods", "上架", dateFilter], ["min-rating", "评分 ≥", params.get("min_rating")],
     ["min-reviews", "评论 ≥", params.get("min_reviews")], ["location", "地区", params.get("location")],
     ["sales-quality", "口径", ({ exact: "精确值", estimated: "估算档位" })[params.get("sales_quality")]],
     ["favorite", "", params.get("favorite") === "1" ? "只看收藏" : ""],
@@ -356,9 +361,11 @@ function renderProductFilterSummary(params) {
 }
 
 function removeProductFilter(field) {
-  if (field === "years") document.querySelectorAll(".product-year").forEach(box => { box.checked = false; });
-  else if (field === "months") products.listingMonths.clear();
-  else byId(field).value = "";
+  if (field === "listing-periods") {
+    products.listingPeriods.clear();
+    products.pendingPeriods.clear();
+    renderListingPeriods();
+  } else byId(field).value = "";
   if (field === "collection-parent") byId("collection-child").value = "";
   if (field === "q") byId("workspace-query").value = "";
   const entry = new URLSearchParams(products.entry);
@@ -408,7 +415,7 @@ function renderCollectionFilters() {
 function renderCollectionInspector(parent, selectedChild) {
   const inspector = byId("collection-inspector");
   inspector.hidden = !parent;
-  if (!parent) return;
+  if (!parent || !inspector.open) return;
   const selected = parent.children.find(child => child.key === selectedChild);
   const identity = byId("collection-identity");
   const examples = byId("collection-examples");
@@ -433,22 +440,33 @@ function renderCollectionInspector(parent, selectedChild) {
   examples.innerHTML = examples.hidden ? "" : current.examples.map(title => `<li>${escapeHtml(title)}</li>`).join("");
 }
 
-function renderListingMonths(groups) {
-  const container = byId("listing-months");
-  const activeMonth = document.activeElement?.dataset.listingMonth;
-  const counts = new Map(groups.filter(group => group.month).map(({ month, count }) => [month, count]));
-  const knownMonths = counts.size;
-  for (const month of products.listingMonths) if (!counts.has(month)) counts.set(month, 0);
-  const unknown = groups.find(group => !group.month)?.count || 0;
-  byId("listing-month-summary").textContent =
-    (products.listingMonths.size ? `已选 ${products.listingMonths.size} 个月` : `${knownMonths} 个月有商品`) +
-    (unknown ? ` · ${number(unknown)} 件上架时间未知` : "");
-  container.innerHTML = [...counts].sort(([a], [b]) => b.localeCompare(a)).map(([month, count]) => {
-    const key = escapeHtml(month);
-    return `<label><input type="checkbox" data-listing-month="${key}" ${products.listingMonths.has(month) ? "checked" : ""}>
-      ${key}<span class="muted small">${number(count)} 件</span></label>`;
-  }).join("") || '<span class="muted small">当前筛选范围内暂无可对比的上架月份。</span>';
-  if (activeMonth) [...container.querySelectorAll("input")].find(input => input.dataset.listingMonth === activeMonth)
+function renderListingPeriods() {
+  const container = byId("listing-period-options");
+  const active = document.activeElement?.dataset.listingPeriod;
+  const pending = products.pendingPeriods;
+  const counts = new Map(products.listingGroups.map(({ month, count }) => [month || "unknown", count]));
+  for (const value of pending) if (!counts.has(value)) counts.set(value, 0);
+  const byYear = new Map();
+  for (const [value, count] of [...counts].sort(([a], [b]) => b.localeCompare(a))) {
+    if (value === "unknown") continue;
+    const year = value.slice(0, 4);
+    if (!byYear.has(year)) byYear.set(year, []);
+    if (value.length === 7) byYear.get(year).push({ value, count });
+  }
+  const option = (value, caption, count, covered = false) =>
+    `<label><input type="checkbox" data-listing-period="${escapeHtml(value)}"
+        ${pending.has(value) || covered ? "checked" : ""} ${covered ? "disabled" : ""}>
+        ${escapeHtml(caption)}<small class="muted">${number(count)} 件</small></label>`;
+  container.innerHTML = [...byYear].map(([year, months]) => {
+    const total = months.reduce((sum, month) => sum + month.count, 0);
+    return `<fieldset class="listing-year"><legend>${escapeHtml(year)} 年</legend><div class="listing-months">
+      ${option(year, "全年", total)}
+      ${months.map(({ value, count }) => option(value, `${Number(value.slice(5))} 月`, count, pending.has(year))).join("")}
+    </div></fieldset>`;
+  }).join("") + (counts.has("unknown") ? `<div class="listing-months">${option("unknown", "时间未知", counts.get("unknown"))}</div>` : "");
+  if (!container.childElementCount) container.innerHTML = '<span class="muted small">当前筛选范围内暂无上架时间记录。</span>';
+  byId("listing-period-summary").textContent = products.listingPeriods.size ? `· ${products.listingPeriods.size} 项` : "";
+  if (active) [...container.querySelectorAll("input")].find(input => input.dataset.listingPeriod === active)
     ?.focus({ preventScroll: true });
 }
 
@@ -479,17 +497,18 @@ function productReviewLink(productId) {
   return `?page=reviews&product=${encodeURIComponent(productId)}`;
 }
 
-function productActions(product, includeFavorite = false) {
+function productTitle(product, heading = false) {
+  const title = escapeHtml(product.title);
   const url = webUrl(product.product_url);
-  return `<div class="product-main-actions">
-    <a class="btn soft small" href="${escapeHtml(productReviewLink(product.id))}" data-route>查看评论</a>
-    ${url ? `<a class="text-link small" href="${escapeHtml(url)}" target="_blank" rel="noreferrer">打开原页 <span aria-hidden="true">↗</span></a>` : ""}
-  </div>
-  <div class="product-edits">
+  const name = url ? `<a href="${escapeHtml(url)}" target="_blank" rel="noreferrer">${title}</a>` : title;
+  const tag = heading ? "h3" : "b";
+  return `<${tag} class="product-title" lang="pt-BR" title="${title}">${name}</${tag}>`;
+}
+
+function productEditButtons(product) {
+  return `
     <button type="button" class="text-button" data-product="${product.id}" data-product-action="category">改品类</button>
-    <button type="button" class="text-button" data-product="${product.id}" data-product-action="note">备注</button>
-    ${includeFavorite ? favoriteButton(product) : ""}
-  </div>`;
+    <button type="button" class="text-button" data-product="${product.id}" data-product-action="note">备注</button>`;
 }
 
 function productPrice(product) {
@@ -531,8 +550,13 @@ function growthEvidence(product) {
     : `<span class="delta up" title="${period}">+${number(product.growth_delta)}</span><span class="cell-detail">${from} → ${to}</span>`;
 }
 
-function collectionPathLabel(product) {
-  return product.collection_path?.join(" › ") || "";
+function collectionPath(product) {
+  if (product.collection_path) return { label: product.collection_path.join(" › "), named: product.collection_path_named };
+  const [parentKey, childKey] = product.collection_path_keys || [];
+  const parent = products.collectionPathIndex.get(parentKey);
+  if (!parent) return { label: "", named: false };
+  const child = parent.children.find(entry => entry.key === childKey);
+  return { label: child ? parent.label + " › " + child.label : parent.label, named: parent.named && (!child || child.named) };
 }
 
 function estimatedTurnover(product, metric) {
@@ -542,116 +566,139 @@ function estimatedTurnover(product, metric) {
   }) : '<span class="muted">—</span>';
 }
 
-function trendMarkup(product) {
+function trendMarkup(trend) {
   const labels = { sold: "累计销量走势", sold_estimated: "累计销量走势 · 估算档位", price: "采价走势" };
-  const label = labels[product.trend?.kind];
+  const label = labels[trend?.kind];
   if (!label) return '<div class="card-trend card-trend-empty">暂无可比走势</div>';
-  const { kind, points } = product.trend;
+  const { kind, points } = trend;
   const format = kind === "price" ? money : number;
   const first = points[0];
   const last = points.at(-1);
   return `<div class="card-trend">
     <div class="card-trend-heading"><strong>${label}</strong><span>${format(last[1])}</span></div>
-    <canvas width="288" height="55" data-trend="${product.id}" role="img" aria-label="${label}，${format(first[1])} 至 ${format(last[1])}"></canvas>
+    <canvas width="288" height="55" role="img" aria-label="${label}，${format(first[1])} 至 ${format(last[1])}"></canvas>
     <div class="card-trend-dates"><span>${escapeHtml(shortDate(first[0]))}</span><span>${escapeHtml(shortDate(last[0]))}</span></div>
   </div>`;
 }
 
-function drawProductTrends() {
-  const trends = new Map(products.items.map(product => [String(product.id), product.trend]));
-  for (const canvas of byId("product-cards").querySelectorAll("canvas[data-trend]")) {
-    const trend = trends.get(canvas.dataset.trend);
-    const context = canvas.getContext("2d");
-    if (!trend || !context) continue;
-    const points = trend.points;
-    const values = points.map(point => point[1]);
-    const times = points.map(point => Date.parse(point[0]));
-    const low = Math.min(...values);
-    const range = Math.max(...values) - low;
-    const elapsed = times.at(-1) - times[0];
-    const color = getComputedStyle(canvas).color;
-    let firstX, lastX, lastY;
-    context.clearRect(0, 0, canvas.width, canvas.height);
-    context.beginPath();
-    context.strokeStyle = color;
-    context.lineWidth = 2.2;
-    points.forEach((point, index) => {
-      const progress = elapsed > 0 ? (times[index] - times[0]) / elapsed : index / (points.length - 1);
-      const x = 5 + (canvas.width - 10) * progress;
-      const y = range ? canvas.height - 5 - (canvas.height - 10) * (point[1] - low) / range : canvas.height / 2;
-      if (index === 0) { firstX = x; context.moveTo(x, y); }
-      else context.lineTo(x, y);
-      lastX = x;
-      lastY = y;
-    });
-    context.stroke();
-    context.lineTo(lastX, canvas.height);
-    context.lineTo(firstX, canvas.height);
-    context.closePath();
-    context.globalAlpha = .09;
-    context.fillStyle = color;
-    context.fill();
-    context.globalAlpha = 1;
-    context.beginPath();
-    context.arc(lastX, lastY, 3, 0, Math.PI * 2);
-    context.fill();
-  }
+function drawProductTrend(canvas, trend) {
+  const context = canvas?.getContext("2d");
+  if (!trend || !context) return;
+  const points = trend.points;
+  const values = points.map(point => point[1]);
+  const times = points.map(point => Date.parse(point[0]));
+  const low = Math.min(...values);
+  const range = Math.max(...values) - low;
+  const elapsed = times.at(-1) - times[0];
+  const color = getComputedStyle(canvas).color;
+  let firstX, lastX, lastY;
+  context.clearRect(0, 0, canvas.width, canvas.height);
+  context.beginPath();
+  context.strokeStyle = color;
+  context.lineWidth = 2.2;
+  points.forEach((point, index) => {
+    const progress = elapsed > 0 ? (times[index] - times[0]) / elapsed : index / (points.length - 1);
+    const x = 5 + (canvas.width - 10) * progress;
+    const y = range ? canvas.height - 5 - (canvas.height - 10) * (point[1] - low) / range : canvas.height / 2;
+    if (index === 0) { firstX = x; context.moveTo(x, y); }
+    else context.lineTo(x, y);
+    lastX = x;
+    lastY = y;
+  });
+  context.stroke();
+  context.lineTo(lastX, canvas.height);
+  context.lineTo(firstX, canvas.height);
+  context.closePath();
+  context.globalAlpha = .09;
+  context.fillStyle = color;
+  context.fill();
+  context.globalAlpha = 1;
+  context.beginPath();
+  context.arc(lastX, lastY, 3, 0, Math.PI * 2);
+  context.fill();
 }
 
 function productCard(product) {
-  const title = escapeHtml(product.title);
   const shop = escapeHtml(product.shop_name || "店铺未知");
-  const location = product.shop_location ? ` · ${escapeHtml(product.shop_location)}` : "";
-  const path = escapeHtml(collectionPathLabel(product));
-  const amountHelp = "按当前标价乘以已采销量估算";
   return `<article class="panel product-card">
     <div class="image-stage">
       ${productImage(product)}
       <div class="image-overlay">${platformTag(product.platform)}${favoriteButton(product)}</div>
     </div>
     <div class="card-content">
-      <h3 class="product-title" title="${title}" lang="pt-BR">${title}</h3>
-      <p class="shop-line" title="${shop}${location}">${shop}${location}</p>
-      <div class="card-price-line">${productPrice(product)}${platformRating(product)}</div>
-      <div class="card-meta">${productCategory(product)}${collectionBadge(product)}</div>
-      ${path ? `<p class="card-path" title="${path}${product.collection_path_named ? "" : " · 按已采商品内容概括"}">
-        ${path}${product.collection_path_named ? "" : ' <span class="collection-source">商品内容</span>'}</p>` : ""}
-      <dl class="card-facts">
-        <div><dt>商品 ID</dt><dd>${escapeHtml(product.item_id)}</dd></div>
-        <div><dt>上架时间</dt><dd title="巴西利亚时间">${escapeHtml(listingLabel(product))}</dd></div>
-        <div><dt>累计销量</dt><dd>${salesMarkup(product, "historical")}</dd></div>
-        <div title="${amountHelp}"><dt>估算累计销额</dt><dd>${estimatedTurnover(product, "historical")}</dd></div>
-        <div><dt>月销量</dt><dd>${salesMarkup(product, "monthly")}</dd></div>
-        <div title="${amountHelp}"><dt>估算月销额</dt><dd>${estimatedTurnover(product, "monthly")}</dd></div>
-      </dl>
+      ${productTitle(product, true)}
+      <p class="shop-line" title="${shop}">${shop}</p>
+      <div class="card-price-line"><strong class="price">${money(product.price)}</strong>${platformRating(product)}</div>
+      <div class="card-sales">
+        <div><small>月销量</small>${salesMarkup(product, "monthly")}</div>
+        <div><small>累计销量</small>${salesMarkup(product, "historical")}</div>
+      </div>
+      ${product.listed_at_brazil ? `<small class="card-date muted"><time datetime="${escapeHtml(product.listed_at_brazil)}" title="${escapeHtml(listingLabel(product))} · 巴西利亚时间">
+        ${escapeHtml(shortDate(product.listed_at_brazil))}</time> 上架</small>` : ""}
       ${products.discovery === "growth" ? `<div class="card-growth">近 7 天 ${growthEvidence(product)}</div>` : ""}
-      ${trendMarkup(product)}
-      ${product.note ? `<p class="card-note" title="${escapeHtml(product.note)}">备注 · ${escapeHtml(product.note)}</p>` : ""}
-      ${productActions(product)}
+      <div class="product-main-actions">
+        <a class="text-link small" href="${escapeHtml(productReviewLink(product.id))}" data-route>查看评论</a>
+        <button type="button" class="text-button" data-product="${product.id}" data-product-action="details">详情</button>
+      </div>
     </div>
   </article>`;
 }
 
+async function showProductQuickDetails(product) {
+  const dialog = byId("product-quick-details");
+  const body = byId("product-quick-details-body");
+  const request = ++productDetailsRequest;
+  const path = collectionPath(product);
+  activeProductDetails = product;
+  body.innerHTML = `
+    ${productTitle(product, true)}
+    <div class="card-meta">${platformTag(product.platform)}${collectionBadge(product)}${productCategory(product)}</div>
+    <p class="muted small">${escapeHtml([product.shop_name, product.shop_location].filter(Boolean).join(" · "))}</p>
+    ${productPrice(product)}
+    <dl class="card-facts">
+      <div><dt>商品 ID</dt><dd>${escapeHtml(product.item_id)}</dd></div>
+      <div><dt>上架时间</dt><dd>${escapeHtml(listingLabel(product))}</dd></div>
+      ${path.label ? `<div><dt>采集类目</dt><dd>${escapeHtml(path.label)}${path.named ? "" : ' <span class="collection-source">商品内容</span>'}</dd></div>` : ""}
+      <div><dt>估算累计销额</dt><dd>${estimatedTurnover(product, "historical")}</dd></div>
+      <div><dt>估算月销额</dt><dd>${estimatedTurnover(product, "monthly")}</dd></div>
+    </dl>
+    ${product.note ? `<p class="muted small">${escapeHtml(product.note)}</p>` : ""}
+    <div id="quick-trend" role="status" class="muted small">正在读取走势…</div>
+    <div class="product-edits">${productEditButtons(product)}</div>`;
+  dialog.showModal();
+  const panel = byId("quick-trend");
+  try {
+    const { trend } = await api(`/api/products/${product.id}/trend`);
+    if (request !== productDetailsRequest || !dialog.open) return;
+    panel.innerHTML = trendMarkup(trend);
+    drawProductTrend(panel.querySelector("canvas"), trend);
+  } catch (error) {
+    if (request === productDetailsRequest && dialog.open) panel.textContent = error.message;
+  }
+}
+
 function productRow(product, metric) {
   const shop = escapeHtml(product.shop_name || "店铺未知");
+  const path = collectionPath(product);
   return `<tr>
     <td><div class="table-product">${productImage(product, "thumb")}
       <div>
-        <b class="product-title" lang="pt-BR" title="${escapeHtml(product.title)}">${escapeHtml(product.title)}</b>
+        ${productTitle(product)}
         <div class="table-meta">${platformTag(product.platform)}<span class="shop-line" title="${shop}">${shop}</span></div>
         <div class="table-meta muted small">${collectionBadge(product)}${discoverySource(product)}<span>采集 ${number(product.capture_count)} 次</span></div>
         ${product.note ? `<span class="cell-detail product-row-note" title="${escapeHtml(product.note)}">备注 · ${escapeHtml(product.note)}</span>` : ""}
       </div>
     </div></td>
-    <td>${productCategory(product)}${product.collection_path ? `<span class="cell-detail">${escapeHtml(collectionPathLabel(product))}
-      ${product.collection_path_named ? "" : '<span class="collection-source">商品内容</span>'}</span>` : ""}
+    <td>${productCategory(product)}${path.label ? `<span class="cell-detail">${escapeHtml(path.label)}
+      ${path.named ? "" : '<span class="collection-source">商品内容</span>'}</span>` : ""}
       <span class="cell-detail" title="巴西利亚时间">${escapeHtml(listingLabel(product))}</span></td>
     <td>${productPrice(product)}</td>
     <td>${salesMarkup(product, "monthly", true)}</td><td>${salesMarkup(product, "historical", true)}</td>
     <td>${products.discovery === "growth" ? growthEvidence(product) : delta(product[metric + "_sold_delta"])}</td>
     <td><strong class="score">${escapeHtml(product.opportunity_score)}</strong><span class="cell-detail">${escapeHtml(product.lifecycle)}</span></td>
     <td>${platformRating(product)}<span class="cell-detail">${number(product.review_count)} 条</span></td>
-    <td>${productActions(product, true)}</td>
+    <td><a class="btn soft small" href="${escapeHtml(productReviewLink(product.id))}" data-route>查看评论</a>
+      <div class="product-edits">${productEditButtons(product)}${favoriteButton(product)}</div></td>
   </tr>`;
 }
 
@@ -661,7 +708,6 @@ function renderProducts() {
   byId("product-cards").hidden = !showCards;
   byId("product-table").hidden = !showTable;
   byId("product-cards").innerHTML = showCards ? products.items.map(productCard).join("") : "";
-  if (showCards) drawProductTrends();
   byId("product-rows").innerHTML = showTable ? products.items.map(product => productRow(product, products.metric)).join("") : "";
   document.querySelectorAll("[data-view]").forEach(button => {
     button.setAttribute("aria-pressed", String(button.dataset.view === products.view));
@@ -693,26 +739,39 @@ function updatePager(prefix, data) {
   return pages;
 }
 
-async function loadProducts(page = 1, { focusFirst = false } = {}) {
+async function loadProducts(page = 1, { focusFirst = false, reuseFacets = false } = {}) {
   if (!byId("product-filter").reportValidity()) return;
   const request = ++products.request;
+  products.controller?.abort();
+  const controller = new AbortController();
+  products.controller = controller;
   byId("product-total").textContent = "正在读取…";
   const params = productParams(Math.max(1, Math.min(page, products.pages)));
+  const filter = new URLSearchParams(params);
+  for (const key of ["page", "page_size", "sort_by"]) filter.delete(key);
+  const facetKey = filter.toString();
+  const includeFacets = !reuseFacets || facetKey !== products.facetKey;
+  if (!includeFacets) params.set("include_facets", "false");
   try {
-    const data = await api("/api/products?" + params);
+    const data = await api("/api/products?" + params, { signal: controller.signal });
     if (request !== products.request) return;
     products.page = data.page;
     products.pages = updatePager("product", data);
     products.items = data.items;
     products.metric = params.get("sales_metric");
-    products.categoryGroups = Array.isArray(data.category_groups) ? data.category_groups : [];
-    const category = byId("category");
-    fillCategorySelect(category, category.value, data.category_counts || {});
-    products.collectionPaths = data.collection_paths || [];
-    renderCollectionFilters();
+    if (includeFacets) {
+      products.facetKey = facetKey;
+      products.categoryGroups = Array.isArray(data.category_groups) ? data.category_groups : [];
+      const category = byId("category");
+      fillCategorySelect(category, category.value, data.category_counts || {});
+      products.collectionPaths = data.collection_paths || [];
+      products.collectionPathIndex = new Map(products.collectionPaths.map(path => [path.key, path]));
+      products.listingGroups = data.listing_months || [];
+      renderCollectionFilters();
+      renderListingPeriods();
+    }
     byId("product-total").textContent = `${number(data.total)} 件商品`;
     renderProductFilterSummary(params);
-    renderListingMonths(data.listing_months || []);
     byId("product-empty").hidden = data.items.length > 0;
     if (!data.items.length) {
       const hints = {
@@ -1153,6 +1212,11 @@ function renderRoute({ focus = false } = {}) {
 }
 
 function setDisclosure(button, expanded) {
+  if (expanded && button.closest(".filter-disclosures")) {
+    for (const sibling of button.parentElement.querySelectorAll('[aria-expanded="true"]')) {
+      if (sibling !== button) setDisclosure(sibling, false);
+    }
+  }
   button.setAttribute("aria-expanded", String(expanded));
   byId(button.dataset.disclosure).hidden = !expanded;
 }
@@ -1182,10 +1246,14 @@ document.addEventListener("click", event => {
   if (close) byId(close).close();
   if (clearProducts !== undefined) clearProductFilters();
   if (!id) return;
-  const product = products.items.find(item => String(item.id) === id);
+  const quickDetails = byId("product-quick-details");
+  const fromDetails = quickDetails.contains(button);
+  const product = fromDetails ? activeProductDetails : products.items.find(item => String(item.id) === id);
   if (!product) return;
+  if (fromDetails) quickDetails.close();
   if (productAction === "favorite") toggleFavorite(button, product);
   else if (productAction === "price") showPriceHistory(product);
+  else if (productAction === "details") showProductQuickDetails(product);
   else editProduct(product, productAction);
 });
 
@@ -1211,21 +1279,39 @@ byId("refresh-page").addEventListener("click", () => {
   loadStats();
   pageLoaders[currentPage]?.();
 });
-byId("product-filter").addEventListener("submit", event => { event.preventDefault(); loadProducts(); });
+byId("product-filter").addEventListener("submit", event => {
+  event.preventDefault();
+  products.listingPeriods = new Set(products.pendingPeriods);
+  if (event.submitter?.id === "apply-listing-periods") {
+    const disclosure = document.querySelector('[data-disclosure="listing-periods"]');
+    setDisclosure(disclosure, false);
+    disclosure.focus();
+  }
+  loadProducts();
+});
 byId("review-filter").addEventListener("submit", event => { event.preventDefault(); loadReviews(); });
 for (const form of ["product-filter", "review-filter"]) {
   byId(form).addEventListener("invalid", event => {
     const content = event.target.closest(".filter-advanced[hidden]");
-    if (content) setDisclosure(byId(form).querySelector("[data-disclosure]"), true);
+    if (content) setDisclosure(byId(form).querySelector(`[data-disclosure="${content.id}"]`), true);
   }, true);
 }
 byId("clear-product-filters").addEventListener("click", clearProductFilters);
-byId("listing-months").addEventListener("change", event => {
-  const month = event.target.dataset.listingMonth;
-  if (!month) return;
-  if (event.target.checked) products.listingMonths.add(month);
-  else products.listingMonths.delete(month);
-  loadProducts();
+byId("listing-period-options").addEventListener("change", event => {
+  const value = event.target.dataset.listingPeriod;
+  if (!value) return;
+  const pending = products.pendingPeriods;
+  if (event.target.checked) {
+    pending.add(value);
+    if (value.length === 4) {
+      for (const month of pending) if (month.startsWith(value + "-")) pending.delete(month);
+    }
+  } else pending.delete(value);
+  renderListingPeriods();
+});
+byId("clear-listing-periods").addEventListener("click", () => {
+  products.pendingPeriods.clear();
+  renderListingPeriods();
 });
 byId("price-history-year").addEventListener("change", renderMonthlyPrices);
 byId("product-filter-summary").addEventListener("click", event => {
@@ -1257,6 +1343,10 @@ byId("collection-parent").addEventListener("change", () => {
   loadProducts();
 });
 byId("collection-child").addEventListener("change", () => loadProducts());
+byId("collection-inspector").addEventListener("toggle", () => {
+  const parent = products.collectionPathIndex.get(byId("collection-parent").value);
+  renderCollectionInspector(parent, byId("collection-child").value);
+});
 byId("collection-children").addEventListener("click", event => {
   const button = event.target.closest("[data-collection-child]");
   if (!button) return;
@@ -1264,9 +1354,14 @@ byId("collection-children").addEventListener("click", event => {
   select.value = select.value === button.dataset.collectionChild ? "" : button.dataset.collectionChild;
   loadProducts();
 });
-byId("sort-by").addEventListener("change", () => loadProducts());
+byId("product-page-size").addEventListener("change", event => {
+  products.pageSize = Number(event.target.value);
+  try { localStorage.setItem("latam-product-page-size", event.target.value); } catch { /* Keep the in-memory setting. */ }
+  loadProducts(1, { reuseFacets: true });
+});
+byId("sort-by").addEventListener("change", () => loadProducts(1, { reuseFacets: true }));
 for (const [direction, offset] of [["prev", -1], ["next", 1]]) {
-  byId("product-" + direction).addEventListener("click", () => loadProducts(products.page + offset, { focusFirst: true }));
+  byId("product-" + direction).addEventListener("click", () => loadProducts(products.page + offset, { focusFirst: true, reuseFacets: true }));
   byId("review-" + direction).addEventListener("click", () => loadReviews(reviews.page + offset));
 }
 

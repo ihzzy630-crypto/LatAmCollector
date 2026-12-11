@@ -276,3 +276,35 @@ class DiscoveryTests(TestCase):
             ("2026-01", 35, 48, 48), ("2025-12", 42, 42, 42), ("2025-10", 37, 42, 42),
         ])
         self.assertEqual(result["months"][0]["latest_at"], "2026-01-28T12:00:00.000000+00:00")
+
+    def test_compact_pages_combine_year_and_month_and_load_trends_on_demand(self):
+        with database.connect() as db:
+            db.executemany(
+                """INSERT INTO products(shop_id,item_id,title,created_at,category,raw_json)
+                    VALUES ('12',?,?,?,'女装服装',?)""",
+                [
+                    (str(item), f"Product {item}", stamp, "{}")
+                    for item, stamp in [(1, "2026-05-12"), (2, "2025-06-10"), (3, "2025-05-10"), (4, None)]
+                ],
+            )
+            db.execute("""INSERT INTO product_collection_paths(product_id,main_key,sub_key,main_label,sub_label)
+                VALUES(2,'shopee:17','17.21','Roupas femininas','Cardigãs')""")
+            db.executemany(
+                "INSERT INTO product_price_history(product_id,price,observed_at,source) VALUES (2,?,?,'list')",
+                [(12, "2025-06-10T12:00:00+00:00"), (15, "2025-07-10T12:00:00+00:00")],
+            )
+        params = {"compact": True, "listing_periods": "2026,2025-06", "sort_by": "newest"}
+        data = self.client.get("/api/products", params=params).json()
+        self.assertEqual([row["item_id"] for row in data["items"]], ["1", "2"])
+        self.assertEqual([row["month"] for row in data["listing_months"]], ["2026-05", "2025-06", "2025-05", None])
+        self.assertNotIn("raw_json", data["items"][1])
+        self.assertNotIn("trend", data["items"][1])
+        page = self.client.get("/api/products", params={**params, "include_facets": False, "page_size": 1, "page": 2}).json()
+        [item] = page["items"]
+        self.assertEqual(item["collection_path_keys"], ["shopee:17", "17.21"])
+        self.assertNotIn("listing_months", page)
+        trend = self.client.get("/api/products/2/trend").json()["trend"]
+        self.assertEqual((trend["kind"], [point[1] for point in trend["points"]]), ("price", [12, 15]))
+        self.assertEqual(self.client.get("/api/products/999/trend").status_code, 404)
+        unknown = self.client.get("/api/products?listing_periods=unknown").json()
+        self.assertEqual([row["item_id"] for row in unknown["items"]], ["4"])
