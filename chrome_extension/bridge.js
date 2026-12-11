@@ -66,7 +66,10 @@
     let skipped = 0;
     let result = null;
     try {
-      const response = await chrome.runtime.sendMessage({ type: "LATAM_CAPTURE", data: { ...capture, page_url: pageUrl } });
+      const categoryContext = productCards?.categoryContext(document, pageUrl) || [];
+      const response = await chrome.runtime.sendMessage({
+        type: "LATAM_CAPTURE", data: { ...capture, page_url: pageUrl, category_context: categoryContext }
+      });
       if (response?.ok) {
         result = response.result;
         products = Number(response.result?.products) || 0;

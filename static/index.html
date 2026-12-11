@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Leida</title>
-  <link rel="stylesheet" href="/static/app.css?v=0.10.10">
-  <script src="/static/review_tools.js?v=0.10.10" defer></script>
-  <script src="/static/app.js?v=0.10.10" defer></script>
+  <link rel="stylesheet" href="/static/app.css?v=0.10.11">
+  <script src="/static/review_tools.js?v=0.10.11" defer></script>
+  <script src="/static/app.js?v=0.10.11" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">跳到内容</a>
@@ -140,6 +140,10 @@
               <div class="field"><label for="collection-status">采集状态</label><select id="collection-status"><option value="">全部状态</option><option value="new">全新采集</option><option value="existing">已采集过</option></select></div>
               <div class="field"><label for="min-price">最低价格（R$）</label><input id="min-price" type="number" min="0" step="any" value="32" placeholder="不限"></div>
               <div class="field"><label for="min-sales" id="min-sales-label">最低月销量</label><input id="min-sales" type="number" min="0" value="1000" placeholder="不限"></div>
+            </div>
+            <div class="filter-grid collection-filters">
+              <div class="field"><label for="collection-parent">采集大类</label><select id="collection-parent"><option value="">全部采集大类</option></select></div>
+              <div class="field"><label for="collection-child">采集小类</label><select id="collection-child" disabled><option value="">先选采集大类</option></select></div>
             </div>
             <div class="filter-tools">
               <button class="btn disclosure" type="button" data-disclosure="product-advanced" aria-controls="product-advanced" aria-expanded="false">更多筛选 <span class="chevron" aria-hidden="true"></span></button>

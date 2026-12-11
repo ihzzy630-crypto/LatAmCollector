@@ -44,6 +44,28 @@
     return url.href;
   }
 
+  function categoryContext(document, href) {
+    const page = publicPage(href);
+    const current = publicPage(document.location?.href);
+    if (!page || current?.url.origin !== page.url.origin || current.url.pathname !== page.url.pathname) return [];
+    const route = page.platform === "shopee" ? /(?:-cat\.|^\/category\/)(\d+(?:\.\d+)*)\/?$/i : /-c-(\d+)\.html\/?$/i;
+    const scope = route.exec(page.url.pathname)?.[1];
+    if (!scope) return [];
+    const selector = page.platform === "shopee" ? 'a[href*="-cat."],a[href*="/category/"]' :
+      '[aria-label*="breadcrumb" i] a, [class*="breadcrumb" i] a, [class*="bread-crumb" i] a';
+    const labels = new Map();
+    for (const link of document.querySelectorAll(selector)) {
+      if (labels.size >= 8) break;
+      const target = publicPage(link.href);
+      const id = target && route.exec(target.url.pathname)?.[1];
+      if (!id || target.url.origin !== page.url.origin || labels.has(id) ||
+          (page.platform === "shopee" && id !== scope && !scope.startsWith(id + "."))) continue;
+      const name = text(link.innerText || link.textContent);
+      if (name && name.length <= 72) labels.set(id, { url: target.url.origin + target.url.pathname, name });
+    }
+    return [...labels.values()];
+  }
+
   function identity(product) {
     return product.platform === "shopee" ? product.shop_id + ":" + product.item_id : product.item_id;
   }
@@ -232,5 +254,5 @@
     return { items: products };
   }
 
-  globalThis.LatAmProductCards = { SOURCE, publicPage, sourcePage, scan, payload };
+  globalThis.LatAmProductCards = { SOURCE, publicPage, sourcePage, categoryContext, scan, payload };
 })();

@@ -27,6 +27,7 @@ from openpyxl import Workbook
 
 from . import review_translation
 from .categories import CATEGORY_GROUPS, CATEGORY_ORIGIN_RANK, CATEGORIES, classify_stored_product
+from .collection_categories import attach_collection_paths, collection_facets, collection_path, save_collection_path
 from .database import DB_PATH, add_log, connect, initialize, normalize_existing_categories
 from .discovery import (
     GROWTH_CATALOG, PAGE_PRODUCT_SOURCE, SHEIN_CARD_SOURCE, SHOPEE_CARD_SOURCE, STOREFRONT_HOSTS,
@@ -35,13 +36,14 @@ from .discovery import (
 from .parser import detect_platform, parse_products, parse_reviews
 from .price_tracking import monthly_price_history, observed_at, record_price, usable_price
 from .product_dates import listing_time
+from .product_trends import attach_product_trends
 from .review_capture import reconcile_review_identity, review_target
 
 
 PLATFORM_HOST = "127.0.0.1"
 PLATFORM_PORT = 8765
 PLATFORM_URL = f"http://{PLATFORM_HOST}:{PLATFORM_PORT}"
-APP_VERSION = "0.10.10"
+APP_VERSION = "0.10.11"
 
 
 def resource_path(relative: str) -> Path:
@@ -156,6 +158,13 @@ def product_query(params: dict[str, Any]) -> tuple[str, list[Any]]:
         if params.get(key):
             where.append(clause)
             values.append(params[key])
+    if params.get("collection_parent"):
+        sub_scope = " AND c.sub_key=?" if params.get("collection_child") else ""
+        where.append(f"""EXISTS (SELECT 1 FROM product_collection_paths c
+                                 WHERE c.product_id=id AND c.main_key=?{sub_scope})""")
+        values.append(params["collection_parent"])
+        if sub_scope:
+            values.append(params["collection_child"])
     raw_years = str(params.get("years") or params.get("year") or "")
     years = [value.strip() for value in raw_years.split(",")
              if len(value.strip()) == 4 and value.strip().isdigit()]
@@ -292,6 +301,8 @@ def products(
     favorite: str = "",
     image_state: str = "",
     collection_status: str = "",
+    collection_parent: str = "",
+    collection_child: str = "",
     location: str = "",
     q: str = "",
     discovery: str = "",
@@ -308,6 +319,7 @@ def products(
     where, values = product_query(params)
     facet_where, facet_values = product_query({**params, "category": ""})
     listing_where, listing_values = product_query({**params, "months": ""})
+    collection_where, collection_values = product_query({**params, "collection_parent": "", "collection_child": ""})
     catalog = "products"
     if discovery == "growth":
         catalog = f"({GROWTH_CATALOG})"
@@ -315,6 +327,7 @@ def products(
         values = bounds + values
         facet_values = bounds + facet_values
         listing_values = bounds + listing_values
+        collection_values = bounds + collection_values
     sort_columns = {
         "historical_sold": "historical_sold",
         "monthly_sold": "monthly_sold",
@@ -331,6 +344,7 @@ def products(
     with connect() as db:
         db.execute("BEGIN")
         counts = category_counts(db, facet_where, facet_values, catalog)
+        paths = collection_facets(db, catalog, collection_where, collection_values)
         listings = db.execute(
             f"""SELECT substr(listing_time(created_at), 1, 7) AS month, COUNT(*) AS count
                 FROM {catalog} WHERE {listing_where} GROUP BY month ORDER BY month DESC""",
@@ -353,10 +367,13 @@ def products(
                 values + [page_size, (page - 1) * page_size],
             ).fetchall()
             items = [enrich_product(dict(row)) for row in rows]
+        attach_collection_paths(db, items, collection_parent, collection_child)
+        attach_product_trends(db, items)
     return {
         "total": total, "page": page, "page_size": page_size, "items": items,
         "category_groups": CATEGORY_GROUPS, "category_counts": counts,
         "listing_months": [dict(row) for row in listings],
+        "collection_paths": paths,
     }
 
 
@@ -623,7 +640,7 @@ def translate_product_reviews(product_id: int, request: Request):
 
 def import_payload(
     payload: dict[str, Any], source: str = "数据导入", source_url: str = "", *,
-    page_url: str = "", skip_existing: bool = False, browser_time: object = None,
+    page_url: str = "", skip_existing: bool = False, browser_time: object = None, category_context: object = None,
 ) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise HTTPException(400, "JSON 顶层必须是对象")
@@ -661,6 +678,12 @@ def import_payload(
         price_stamp = observed_at(browser_time, received)
         existing_columns = "id, dom_only, price, price_checked_at" if skip_existing else "*"
         for p in products_found:
+            path = collection_path(platform, p["title"], p["raw_json"], page_url, category_context)
+            observed_sold = p["historical_sold"]
+            observed_estimated = p["historical_sold_estimated"]
+            comparable_sales = p.pop("_historical_observation", False)
+            sales_observation = bool(source_url and platform == "shopee" and not is_review_source and
+                                     comparable_sales and observed_sold >= 0)
             price = None if is_review_source else usable_price(p["price"])
             if platform == "shein":
                 # A goods ID is shared by the card and detail response, even when only the latter gives a mall ID.
@@ -676,15 +699,13 @@ def import_payload(
                 ).fetchone()
             if existing and skip_existing:
                 if card_observation or not existing["dom_only"]:
+                    save_collection_path(db, existing["id"], path)
                     price_changes += record_price(db, existing["id"], existing, price, price_stamp, price_source)
                     skipped_products += 1
                     continue
                 existing = db.execute("SELECT * FROM products WHERE id=?", (existing["id"],)).fetchone()
             historical_available = p.pop("_historical_available", False)
             monthly_available = p.pop("_monthly_available", False)
-            historical_observation = p.pop("_historical_observation", False)
-            observed_sold = p["historical_sold"]
-            observed_estimated = p["historical_sold_estimated"]
             p.update(first_seen_at=captured_at, listing_source=listing_source, dom_only=int(card_observation), price=price or 0)
             if existing:
                 existing = dict(existing)
@@ -770,7 +791,8 @@ def import_payload(
                 p,
             ).fetchone()
             price_changes += record_price(db, saved["id"], existing, price, price_stamp, price_source)
-            if source_url and platform == "shopee" and historical_observation and observed_sold >= 0:
+            save_collection_path(db, saved["id"], path)
+            if sales_observation:
                 record_sale(db, saved["id"], captured_at, observed_sold, observed_estimated)
         target = review_target(db, source_url, page_url, payload) if reviews_found and page_url else None
         for r in reviews_found:
@@ -897,7 +919,7 @@ async def capture_from_chrome(request: Request):
     refresh_products = body.get("refresh_products") is True and parsed_url.path != PAGE_PRODUCT_SOURCE
     result = import_payload(
         payload, f"Chrome采集助手/{platform}", source_url, page_url=page_url, skip_existing=not refresh_products,
-        browser_time=body.get("captured_at"),
+        browser_time=body.get("captured_at"), category_context=body.get("category_context"),
     )
     result["refresh_products"] = refresh_products
     result["platform"] = platform

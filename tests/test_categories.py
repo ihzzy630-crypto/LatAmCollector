@@ -95,3 +95,74 @@ class CategoryApiTests(unittest.TestCase):
         self.assertEqual(restored["id"], selected["id"])
         self.assertEqual(restored["note"], "候选")
         self.assertIn("厨房餐饮", self.client.get("/api/export/products.csv").text)
+
+    def test_upgrade_extracts_real_historical_breadcrumb_without_using_product_title(self):
+        with database.connect() as db:
+            db.execute("DROP TABLE product_collection_paths")
+            db.execute("PRAGMA user_version=0")
+            db.execute("UPDATE products SET raw_json=? WHERE id=1", (
+                json.dumps({"breadcrumbs": "Início > Casa e cozinha > Utensílios de cozinha > Potes"}),
+            ))
+            db.execute("UPDATE products SET raw_json=? WHERE id=2", (
+                json.dumps({"category_name": "Cortina de porta de Natal"}),
+            ))
+        database.initialize()
+        database.initialize()
+        data = self.client.get("/api/products?platform=shein").json()
+        parent, = data["collection_paths"]
+        self.assertEqual(parent["label"], "Casa e cozinha")
+        child, = parent["children"]
+        self.assertEqual((child["label"], child["count"]), ("Utensílios de cozinha › Potes", 1))
+        matching = self.client.get("/api/products", params={
+            "collection_parent": parent["key"], "collection_child": child["key"],
+        }).json()
+        [item] = matching["items"]
+        self.assertEqual(item["collection_path"], [parent["label"], child["label"]])
+        self.assertEqual((item["id"], item["is_favorite"], item["note"]), (1, 1, "候选"))
+
+    def test_collection_siblings_are_distinct_and_share_one_product(self):
+        base = "https://shopee.com.br/"
+        for name, cat_id, items in (
+            ("Cadernos", 99902, ["700", "701"]),
+            ("Canetas", 99903, ["700"]),
+        ):
+            result = self.client.post("/api/capture", json={
+                "source_url": base + "api/v4/search/search_items",
+                "page_url": base + f"{name}-cat.99901.{cat_id}?sortBy=ctime",
+                "category_context": [
+                    {"url": base + "Papelaria-cat.99901", "name": "Papelaria"},
+                    {"url": base + "Jardim-cat.32100", "name": "Jardim"},
+                ],
+                "payload": {"items": [
+                    {"itemid": item, "shopid": 55, "name": f"Produto {item}", "price_brl": 43}
+                    for item in items
+                ]},
+            })
+            self.assertEqual(result.status_code, 200)
+        data = self.client.get("/api/products?collection_parent=shopee:99901").json()
+        self.assertEqual(data["total"], 2)
+        [parent] = data["collection_paths"]
+        self.assertEqual((parent["count"], parent["label"]), (2, "Papelaria"))
+        self.assertEqual([(child["label"], child["count"]) for child in parent["children"]], [
+            ("Cadernos", 2), ("Canetas", 1),
+        ])
+        data = self.client.get("/api/products?collection_parent=shopee:99901&collection_child=99901.99903").json()
+        [product] = data["items"]
+        self.assertEqual(product["collection_path"], ["Papelaria", "Canetas"])
+        self.assertEqual(product["capture_count"], 1)
+
+    def test_shein_captured_subcategory_uses_matching_platform_breadcrumb(self):
+        base = "https://br.shein.com/"
+        payload = {
+            "source_url": base + "api/productlist/info/get",
+            "page_url": base + "Cardigas-c-2219.html",
+            "category_context": [
+                {"url": "https://example.com/Other-c-32.html", "name": "Other"},
+                {"url": base + "Roupas-Femininas-c-2030.html", "name": "Roupas Femininas"},
+                {"url": base + "Cardigas-c-2219.html", "name": "Cardigãs"},
+            ],
+            "payload": {"data": {"products": [{"goods_id": "9911", "goods_name": "Cardigã vermelho", "sale_price": 44}]}},
+        }
+        self.assertEqual(self.client.post("/api/capture", json=payload).status_code, 200)
+        items = self.client.get("/api/products?collection_parent=shein:2030&collection_child=2219").json()["items"]
+        self.assertEqual([item["collection_path"] for item in items], [["Roupas Femininas", "Cardigãs"]])

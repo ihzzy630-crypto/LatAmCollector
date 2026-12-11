@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from .categories import classify_stored_product
+from .collection_categories import collection_path, save_collection_path
 from .product_dates import listing_time
 from .review_keywords import review_terms
 
@@ -94,6 +95,17 @@ def initialize() -> None:
             );
             CREATE INDEX IF NOT EXISTS idx_product_sales_observation_day
                 ON product_sales_observations(observed_day);
+
+            CREATE TABLE IF NOT EXISTS product_collection_paths (
+                product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+                main_key TEXT NOT NULL,
+                sub_key TEXT NOT NULL,
+                main_label TEXT NOT NULL,
+                sub_label TEXT NOT NULL,
+                PRIMARY KEY(product_id, main_key, sub_key)
+            );
+            CREATE INDEX IF NOT EXISTS idx_product_collection_parent
+                ON product_collection_paths(main_key, sub_key, product_id);
 
             CREATE TABLE IF NOT EXISTS product_price_history (
                 id INTEGER PRIMARY KEY,
@@ -210,6 +222,15 @@ def initialize() -> None:
                 db.execute(f"ALTER TABLE products ADD COLUMN {column} {definition}")
         db.execute("CREATE INDEX IF NOT EXISTS idx_products_first_seen ON products(first_seen_at)")
         db.execute("CREATE INDEX IF NOT EXISTS idx_products_price_changed ON products(price_changed_at DESC)")
+        if not db.in_transaction:
+            db.execute("BEGIN IMMEDIATE")
+        if db.execute("PRAGMA user_version").fetchone()[0] == 0:
+            rows = db.execute("SELECT id, platform, title, category, raw_json FROM products")
+            for row in rows:
+                save_collection_path(db, row["id"], collection_path(
+                    row["platform"], row["title"], row["raw_json"], legacy_category=row["category"],
+                ))
+            db.execute("PRAGMA user_version = 1")
 
 
 def normalize_existing_categories() -> None:

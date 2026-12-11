@@ -34,7 +34,8 @@ const priceSources = { card: "网页标价", detail: "商品详情", list: "商�
 const products = {
   page: 1, pages: 1, items: [], request: 0, categoryGroups: [], entry: "", discovery: "",
   listingMonths: new Set(),
-  view: matchMedia("(max-width: 760px)").matches ? "cards" : "table"
+  collectionPaths: [],
+  view: "cards"
 };
 const reviews = { page: 1, pages: 1, scope: "", request: 0, keyword: null };
 let currentPage = "dashboard";
@@ -235,6 +236,8 @@ function updateSalesLabel() {
 function applyPlatformPreset() {
   const platform = byId("platform").value;
   byId("category").value = "";
+  byId("collection-parent").value = "";
+  byId("collection-child").value = "";
   if (platform === "shein" || platform === "shopee") {
     const metric = platform === "shein" ? "historical" : "monthly";
     byId("sales-metric").value = metric;
@@ -254,7 +257,8 @@ function readField(id) {
 
 function productParams(page) {
   const filterIds = ["q", "platform", "category", "min-price", "max-price", "sales-metric", "sales-quality", "min-sales",
-    "max-sales", "min-growth", "min-rating", "min-reviews", "location", "favorite", "image-state", "collection-status", "sort-by"];
+    "max-sales", "min-growth", "min-rating", "min-reviews", "location", "favorite", "image-state", "collection-status",
+    "collection-parent", "collection-child", "sort-by"];
   const params = new URLSearchParams({ page, page_size: 50 });
   for (const id of filterIds) params.set(id.replaceAll("-", "_"), readField(id));
   params.set("years", [...document.querySelectorAll(".product-year:checked")].map(box => box.value).join(","));
@@ -328,6 +332,7 @@ function renderProductFilterSummary(params) {
   const conditions = [
     ["q", "搜索", params.get("q")], ["platform", "平台", platformName(params.get("platform"))],
     ["category", "品类", params.get("category")], ["min-price", "价格 ≥ R$", params.get("min_price")],
+    ...["collection-parent", "collection-child"].map(id => [id, "", byId(id).selectedOptions[0]?.dataset.label]),
     ["max-price", "价格 ≤ R$", params.get("max_price")],
     ["min-sales", params.get("sales_metric") === "historical" ? "累计销 ≥" : "月销 ≥", params.get("min_sales")],
     ["max-sales", "销量 ≤", params.get("max_sales")], ["years", "上架", params.get("years").replaceAll(",", " / ")],
@@ -354,6 +359,7 @@ function removeProductFilter(field) {
   if (field === "years") document.querySelectorAll(".product-year").forEach(box => { box.checked = false; });
   else if (field === "months") products.listingMonths.clear();
   else byId(field).value = "";
+  if (field === "collection-parent") byId("collection-child").value = "";
   if (field === "q") byId("workspace-query").value = "";
   const entry = new URLSearchParams(products.entry);
   if (entry.has(field)) {
@@ -364,6 +370,37 @@ function removeProductFilter(field) {
     products.entry = entry.toString();
   }
   loadProducts();
+}
+
+function renderCollectionFilters() {
+  const parent = byId("collection-parent");
+  const child = byId("collection-child");
+  const current = products.collectionPaths.find(path => path.key === parent.value);
+  const parentOptions = products.collectionPaths.map(path => {
+    const label = platformName(path.key.split(":")[0]) + " · " + path.label;
+    return { ...path, label };
+  });
+  for (const [select, blankLabel, facets] of [
+    [parent, "全部采集大类", parentOptions],
+    [child, current?.children.length ? "全部采集小类" : parent.value ? "暂无小类记录" : "先选采集大类", current?.children || []]
+  ]) {
+    const key = select.value;
+    const label = select.selectedOptions[0]?.dataset.label;
+    const options = [new Option(blankLabel, "")];
+    for (const facet of facets) {
+      const option = new Option(`${facet.label}（${number(facet.count)}）`, facet.key);
+      option.dataset.label = facet.label;
+      options.push(option);
+    }
+    if (key && label && !facets.some(facet => facet.key === key)) {
+      const option = new Option(`${label}（0）`, key);
+      option.dataset.label = label;
+      options.push(option);
+    }
+    select.replaceChildren(...options);
+    select.value = key;
+  }
+  child.disabled = !child.value && !current?.children.length;
 }
 
 function renderListingMonths(groups) {
@@ -464,9 +501,79 @@ function growthEvidence(product) {
     : `<span class="delta up" title="${period}">+${number(product.growth_delta)}</span><span class="cell-detail">${from} → ${to}</span>`;
 }
 
+function collectionPathLabel(product) {
+  return product.collection_path?.join(" › ") || "";
+}
+
+function estimatedTurnover(product, metric) {
+  const amount = Number(product.price) * Number(product[metric + "_sold"]);
+  return Number.isFinite(amount) && amount > 0 ? "R$ " + amount.toLocaleString("pt-BR", {
+    minimumFractionDigits: 2, maximumFractionDigits: 2
+  }) : '<span class="muted">—</span>';
+}
+
+function trendMarkup(product) {
+  const labels = { sold: "累计销量走势", sold_estimated: "累计销量走势 · 估算档位", price: "采价走势" };
+  const label = labels[product.trend?.kind];
+  if (!label) return '<div class="card-trend card-trend-empty">暂无可比走势</div>';
+  const { kind, points } = product.trend;
+  const format = kind === "price" ? money : number;
+  const first = points[0];
+  const last = points.at(-1);
+  return `<div class="card-trend">
+    <div class="card-trend-heading"><strong>${label}</strong><span>${format(last[1])}</span></div>
+    <canvas width="288" height="55" data-trend="${product.id}" role="img" aria-label="${label}，${format(first[1])} 至 ${format(last[1])}"></canvas>
+    <div class="card-trend-dates"><span>${escapeHtml(shortDate(first[0]))}</span><span>${escapeHtml(shortDate(last[0]))}</span></div>
+  </div>`;
+}
+
+function drawProductTrends() {
+  const trends = new Map(products.items.map(product => [String(product.id), product.trend]));
+  for (const canvas of byId("product-cards").querySelectorAll("canvas[data-trend]")) {
+    const trend = trends.get(canvas.dataset.trend);
+    const context = canvas.getContext("2d");
+    if (!trend || !context) continue;
+    const points = trend.points;
+    const values = points.map(point => point[1]);
+    const times = points.map(point => Date.parse(point[0]));
+    const low = Math.min(...values);
+    const range = Math.max(...values) - low;
+    const elapsed = times.at(-1) - times[0];
+    const color = getComputedStyle(canvas).color;
+    let firstX, lastX, lastY;
+    context.clearRect(0, 0, canvas.width, canvas.height);
+    context.beginPath();
+    context.strokeStyle = color;
+    context.lineWidth = 2.2;
+    points.forEach((point, index) => {
+      const progress = elapsed > 0 ? (times[index] - times[0]) / elapsed : index / (points.length - 1);
+      const x = 5 + (canvas.width - 10) * progress;
+      const y = range ? canvas.height - 5 - (canvas.height - 10) * (point[1] - low) / range : canvas.height / 2;
+      if (index === 0) { firstX = x; context.moveTo(x, y); }
+      else context.lineTo(x, y);
+      lastX = x;
+      lastY = y;
+    });
+    context.stroke();
+    context.lineTo(lastX, canvas.height);
+    context.lineTo(firstX, canvas.height);
+    context.closePath();
+    context.globalAlpha = .09;
+    context.fillStyle = color;
+    context.fill();
+    context.globalAlpha = 1;
+    context.beginPath();
+    context.arc(lastX, lastY, 3, 0, Math.PI * 2);
+    context.fill();
+  }
+}
+
 function productCard(product) {
   const title = escapeHtml(product.title);
   const shop = escapeHtml(product.shop_name || "店铺未知");
+  const location = product.shop_location ? ` · ${escapeHtml(product.shop_location)}` : "";
+  const path = escapeHtml(collectionPathLabel(product));
+  const amountHelp = "按当前标价乘以已采销量估算";
   return `<article class="panel product-card">
     <div class="image-stage">
       ${productImage(product)}
@@ -474,14 +581,20 @@ function productCard(product) {
     </div>
     <div class="card-content">
       <h3 class="product-title" title="${title}" lang="pt-BR">${title}</h3>
-      <p class="shop-line" title="${shop}">${shop}</p>
-      <div class="card-meta">${collectionBadge(product)}${productCategory(product)}${discoverySource(product)}<span title="巴西利亚时间">${escapeHtml(listingLabel(product))}${product.listed_at_brazil ? " 上架" : ""}</span></div>
+      <p class="shop-line" title="${shop}${location}">${shop}${location}</p>
       <div class="card-price-line">${productPrice(product)}${platformRating(product)}</div>
-      <div class="card-sales">
-        <div><span class="sale-title">月销量</span>${salesMarkup(product, "monthly")}</div>
-        <div><span class="sale-title">累计销量</span>${salesMarkup(product, "historical")}</div>
-      </div>
+      <div class="card-meta">${productCategory(product)}${collectionBadge(product)}</div>
+      ${path ? `<p class="card-path" title="${path}">${path}</p>` : ""}
+      <dl class="card-facts">
+        <div><dt>商品 ID</dt><dd>${escapeHtml(product.item_id)}</dd></div>
+        <div><dt>上架时间</dt><dd title="巴西利亚时间">${escapeHtml(listingLabel(product))}</dd></div>
+        <div><dt>累计销量</dt><dd>${salesMarkup(product, "historical")}</dd></div>
+        <div title="${amountHelp}"><dt>估算累计销额</dt><dd>${estimatedTurnover(product, "historical")}</dd></div>
+        <div><dt>月销量</dt><dd>${salesMarkup(product, "monthly")}</dd></div>
+        <div title="${amountHelp}"><dt>估算月销额</dt><dd>${estimatedTurnover(product, "monthly")}</dd></div>
+      </dl>
       ${products.discovery === "growth" ? `<div class="card-growth">近 7 天 ${growthEvidence(product)}</div>` : ""}
+      ${trendMarkup(product)}
       ${product.note ? `<p class="card-note" title="${escapeHtml(product.note)}">备注 · ${escapeHtml(product.note)}</p>` : ""}
       ${productActions(product)}
     </div>
@@ -499,7 +612,8 @@ function productRow(product, metric) {
         ${product.note ? `<span class="cell-detail product-row-note" title="${escapeHtml(product.note)}">备注 · ${escapeHtml(product.note)}</span>` : ""}
       </div>
     </div></td>
-    <td>${productCategory(product)}<span class="cell-detail" title="巴西利亚时间">${escapeHtml(listingLabel(product))}</span></td>
+    <td>${productCategory(product)}${product.collection_path ? `<span class="cell-detail">${escapeHtml(collectionPathLabel(product))}</span>` : ""}
+      <span class="cell-detail" title="巴西利亚时间">${escapeHtml(listingLabel(product))}</span></td>
     <td>${productPrice(product)}</td>
     <td>${salesMarkup(product, "monthly", true)}</td><td>${salesMarkup(product, "historical", true)}</td>
     <td>${products.discovery === "growth" ? growthEvidence(product) : delta(product[metric + "_sold_delta"])}</td>
@@ -515,6 +629,7 @@ function renderProducts() {
   byId("product-cards").hidden = !showCards;
   byId("product-table").hidden = !showTable;
   byId("product-cards").innerHTML = showCards ? products.items.map(productCard).join("") : "";
+  if (showCards) drawProductTrends();
   byId("product-rows").innerHTML = showTable ? products.items.map(product => productRow(product, products.metric)).join("") : "";
   document.querySelectorAll("[data-view]").forEach(button => {
     button.setAttribute("aria-pressed", String(button.dataset.view === products.view));
@@ -561,6 +676,8 @@ async function loadProducts(page = 1, { focusFirst = false } = {}) {
     products.categoryGroups = Array.isArray(data.category_groups) ? data.category_groups : [];
     const category = byId("category");
     fillCategorySelect(category, category.value, data.category_counts || {});
+    products.collectionPaths = data.collection_paths || [];
+    renderCollectionFilters();
     byId("product-total").textContent = `${number(data.total)} 件商品`;
     renderProductFilterSummary(params);
     renderListingMonths(data.listing_months || []);
@@ -1102,6 +1219,12 @@ byId("review-keywords").addEventListener("click", event => {
 });
 byId("sales-metric").addEventListener("change", updateSalesLabel);
 byId("platform").addEventListener("change", applyPlatformPreset);
+byId("collection-parent").addEventListener("change", () => {
+  byId("collection-child").value = "";
+  renderCollectionFilters();
+  loadProducts();
+});
+byId("collection-child").addEventListener("change", () => loadProducts());
 byId("sort-by").addEventListener("change", () => loadProducts());
 for (const [direction, offset] of [["prev", -1], ["next", 1]]) {
   byId("product-" + direction).addEventListener("click", () => loadProducts(products.page + offset, { focusFirst: true }));
