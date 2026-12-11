@@ -490,6 +490,19 @@ function renderProducts() {
   });
 }
 
+function focusFirstProduct() {
+  const cards = products.view === "cards";
+  const list = byId(cards ? "product-cards" : "product-table");
+  const first = list.querySelector(cards ? ".product-card" : "tbody tr");
+  if (!first) return;
+  first.tabIndex = -1;
+  first.focus({ preventScroll: true });
+  const header = document.querySelector(".workspace-bar");
+  const offset = getComputedStyle(header).position === "sticky" ? header.getBoundingClientRect().height : 0;
+  const top = window.scrollY + list.getBoundingClientRect().top - offset - 12;
+  window.scrollTo({ top, behavior: "instant" });
+}
+
 function updatePager(prefix, data) {
   const pages = Math.max(1, Math.ceil(data.total / data.page_size));
   byId(prefix + "-pager").hidden = !data.total;
@@ -502,7 +515,7 @@ function updatePager(prefix, data) {
   return pages;
 }
 
-async function loadProducts(page = 1) {
+async function loadProducts(page = 1, { focusFirst = false } = {}) {
   if (!byId("product-filter").reportValidity()) return;
   const request = ++products.request;
   byId("product-total").textContent = "正在读取…";
@@ -530,6 +543,7 @@ async function loadProducts(page = 1) {
         '<button type="button" class="btn secondary" data-clear-products>清空筛选</button>');
     }
     renderProducts();
+    if (focusFirst && currentPage === "products") focusFirstProduct();
   } catch (error) {
     if (request !== products.request) return;
     byId("product-total").textContent = "读取失败";
@@ -1023,9 +1037,9 @@ byId("review-keywords").addEventListener("click", event => {
 byId("sales-metric").addEventListener("change", updateSalesLabel);
 byId("platform").addEventListener("change", applyPlatformPreset);
 byId("sort-by").addEventListener("change", () => loadProducts());
-for (const [prefix, state, load] of [["product", products, loadProducts], ["review", reviews, loadReviews]]) {
-  byId(prefix + "-prev").addEventListener("click", () => load(state.page - 1));
-  byId(prefix + "-next").addEventListener("click", () => load(state.page + 1));
+for (const [direction, offset] of [["prev", -1], ["next", 1]]) {
+  byId("product-" + direction).addEventListener("click", () => loadProducts(products.page + offset, { focusFirst: true }));
+  byId("review-" + direction).addEventListener("click", () => loadReviews(reviews.page + offset));
 }
 
 byId("product-editor-form").addEventListener("submit", event => { event.preventDefault(); saveProductEdit(); });

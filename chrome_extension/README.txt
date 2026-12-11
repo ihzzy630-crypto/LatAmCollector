@@ -1,4 +1,4 @@
-Leida 助手 v0.10.8
+Leida 助手 v0.10.9
 
 安装
 1. 在 Chrome 打开 chrome://extensions，开启「开发者模式」。
