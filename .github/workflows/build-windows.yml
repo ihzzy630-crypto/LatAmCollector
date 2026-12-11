@@ -11,12 +11,17 @@ on:
         description: Publish a preview without changing the latest release
         type: boolean
         default: true
+      cleanup_old_releases:
+        description: Delete older Windows releases after verifying the new release downloads
+        type: boolean
+        default: false
   push:
     branches: [main]
 
 jobs:
   build:
     runs-on: windows-2025
+    timeout-minutes: 45
     permissions:
       contents: read
       id-token: write
@@ -43,7 +48,19 @@ jobs:
           cache: pip
 
       - name: Install dependencies
-        run: python -m pip install -r requirements.txt
+        run: python -m pip install -r requirements.txt httpx
+
+      - name: Test product and review behavior
+        shell: powershell
+        run: |
+          python -m unittest discover -s tests
+          if ($LASTEXITCODE -ne 0) { throw 'Python tests failed.' }
+          node --check static/app.js
+          if ($LASTEXITCODE -ne 0) { throw 'Frontend syntax validation failed.' }
+          foreach ($test in Get-ChildItem tests -Filter '*.cjs') {
+            node $test.FullName
+            if ($LASTEXITCODE -ne 0) { throw "JavaScript tests failed: $($test.Name)" }
+          }
 
       - name: Prepare offline translation models
         run: python -m windows.prepare_review_models build/review_models
@@ -55,17 +72,33 @@ jobs:
         shell: powershell
         run: .\windows\build-setup.ps1
 
-      - name: Verify clean installation, reinstallation and upgrade
+      - name: Checkout previous version for upgrade verification
+        uses: actions/checkout@v4
+        with:
+          ref: windows-v0.10.2-preview
+          path: build/upgrade-source
+          persist-credentials: false
+
+      - name: Build previous installer from its source tag
         shell: powershell
         run: |
-          $setup = (Resolve-Path dist/Leida.exe).Path
-          $previous = Join-Path $env:RUNNER_TEMP 'LatAmCollector-Setup-0.10.2-x64.exe'
-          $source = 'https://github.com/ihzzy630-crypto/LatAmCollector/releases/download/windows-v0.10.2-preview/LatAmCollector-Setup-0.10.2-x64.exe'
-          & curl.exe --fail --location --retry 2 --silent --show-error --output $previous $source
-          if ($LASTEXITCODE -ne 0 -or
-              (Get-FileHash -LiteralPath $previous -Algorithm SHA256).Hash -ne '4c0dc611cdfac191e9590f28afe249336367e09746c2c188b112d8d9beede1ff') {
-            throw 'The previous Windows installer failed download or SHA-256 verification.'
+          $legacy = (Resolve-Path build/upgrade-source).Path
+          New-Item -ItemType Directory -Force -Path "$legacy/build" | Out-Null
+          Copy-Item -LiteralPath build/review_models -Destination "$legacy/build/review_models" -Recurse
+          Push-Location $legacy
+          try {
+            pyinstaller --noconfirm --onefile --windowed --name LatAmCollector --collect-binaries ctranslate2 --add-data "static;static" --add-data "chrome_extension;chrome_extension" launcher.py
+            if ($LASTEXITCODE -ne 0) { throw 'The previous executable failed to build.' }
+            & .\windows\build-setup.ps1
           }
+          finally { Pop-Location }
+
+      - name: Verify clean installation, reinstallation and upgrade
+        shell: powershell
+        timeout-minutes: 15
+        run: |
+          $setup = (Resolve-Path dist/Leida.exe).Path
+          $previous = (Resolve-Path build/upgrade-source/dist/LatAmCollector-Setup-0.10.2-x64.exe).Path
           & .\windows\verify-install.ps1 -SetupFile $setup -PreviousSetupFile $previous
 
       - name: Attest the verified Windows installer
@@ -87,6 +120,16 @@ jobs:
           path: dist/LatAmCollector.exe
           if-no-files-found: error
 
+      - name: Upload installation diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Leida-Install-Diagnostics
+          path: |
+            ${{ runner.temp }}/latam-setup-test.log
+            ${{ runner.temp }}/**/data/startup.log
+          if-no-files-found: ignore
+
   publish:
     if: github.event_name == 'workflow_dispatch' && inputs.publish_release && github.ref == 'refs/heads/main'
     needs: build
@@ -105,7 +148,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PREVIEW: ${{ inputs.preview }}
+          CLEANUP_OLD_RELEASES: ${{ inputs.cleanup_old_releases }}
         run: |
+          set -euo pipefail
           test -f dist/Leida.exe
           version="$(jq -er .version chrome_extension/manifest.json)"
           helper="dist/Leida.zip"
@@ -126,6 +171,21 @@ jobs:
               cat windows/Windows-Guide.txt
             ) > "$notes"
           fi
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select(.tag_name | startswith("windows-v")) | [.id, .tag_name] | @tsv' > dist/previous-releases.tsv
           gh release create "$release_tag" dist/Leida.exe "$helper#Leida 助手" dist/SHA256SUMS.txt "${options[@]}" \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "$release_title" --notes-file "$notes"
+          verified="$(mktemp -d)"
+          gh release download "$release_tag" --repo "$GITHUB_REPOSITORY" --dir "$verified"
+          (cd "$verified" && sha256sum --check SHA256SUMS.txt && unzip -tq Leida.zip)
+          cmp dist/Leida.exe "$verified/Leida.exe"
+          cmp dist/Leida.zip "$verified/Leida.zip"
+          if [[ "$CLEANUP_OLD_RELEASES" == true ]]; then
+            while IFS=$'\t' read -r release_id old_tag; do
+              if [[ "$old_tag" != "$release_tag" ]]; then
+                gh api --method DELETE "repos/$GITHUB_REPOSITORY/releases/$release_id"
+                echo "Deleted old release $old_tag"
+              fi
+            done < dist/previous-releases.tsv
+          fi

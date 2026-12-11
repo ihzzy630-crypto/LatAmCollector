@@ -241,8 +241,6 @@ function updateSalesLabel() {
 function applyPlatformPreset() {
   const platform = byId("platform").value;
   byId("category").value = "";
-  byId("collection-parent").value = "";
-  byId("collection-child").value = "";
   if (platform === "shein" || platform === "shopee") {
     const metric = platform === "shein" ? "historical" : "monthly";
     byId("sales-metric").value = metric;
@@ -263,7 +261,7 @@ function readField(id) {
 function productParams(page) {
   const filterIds = ["q", "platform", "category", "min-price", "max-price", "sales-metric", "sales-quality", "min-sales",
     "min-rating", "min-reviews", "location", "favorite", "image-state", "collection-status",
-    "collection-parent", "collection-child", "sort-by"];
+    "sort-by"];
   const params = new URLSearchParams({ page, page_size: products.pageSize, compact: "true" });
   for (const id of filterIds) params.set(id.replaceAll("-", "_"), readField(id));
   params.set("listing_periods", [...products.listingPeriods].sort().join(","));
@@ -339,7 +337,6 @@ function renderProductFilterSummary(params) {
   const conditions = [
     ["q", "搜索", params.get("q")], ["platform", "平台", platformName(params.get("platform"))],
     ["category", "品类", params.get("category")], ["min-price", "价格 ≥ R$", params.get("min_price")],
-    ...["collection-parent", "collection-child"].map(id => [id, "", byId(id).selectedOptions[0]?.dataset.label]),
     ["max-price", "价格 ≤ R$", params.get("max_price")],
     ["min-sales", params.get("sales_metric") === "historical" ? "累计销 ≥" : "月销 ≥", params.get("min_sales")],
     ["listing-periods", "上架", dateFilter], ["min-rating", "评分 ≥", params.get("min_rating")],
@@ -366,7 +363,6 @@ function removeProductFilter(field) {
     products.pendingPeriods.clear();
     renderListingPeriods();
   } else byId(field).value = "";
-  if (field === "collection-parent") byId("collection-child").value = "";
   if (field === "q") byId("workspace-query").value = "";
   const entry = new URLSearchParams(products.entry);
   if (entry.has(field)) {
@@ -377,48 +373,6 @@ function removeProductFilter(field) {
     products.entry = entry.toString();
   }
   loadProducts();
-}
-
-function renderCollectionFilters() {
-  const parent = byId("collection-parent");
-  const child = byId("collection-child");
-  const current = products.collectionPaths.find(path => path.key === parent.value);
-  const parentOptions = products.collectionPaths.map(path => {
-    const label = platformName(path.key.split(":")[0]) + " · " + path.label;
-    return { ...path, label };
-  });
-  for (const [select, blankLabel, facets] of [
-    [parent, "全部采集大类", parentOptions],
-    [child, current?.children.length ? "全部采集小类" : parent.value ? "小类名称待确认" : "先选采集大类", current?.children || []]
-  ]) {
-    const key = select.value;
-    const label = select.selectedOptions[0]?.dataset.label;
-    const options = [new Option(blankLabel, "")];
-    const names = new Map();
-    for (const facet of facets) {
-      const name = facet.label.toLocaleLowerCase();
-      names.set(name, (names.get(name) || 0) + 1);
-    }
-    for (const facet of facets) {
-      const duplicate = names.get(facet.label.toLocaleLowerCase()) > 1;
-      const scope = /\d+(?:\.\d+)*$/.exec(facet.key)?.[0] || facet.key.split(":").at(-1);
-      const caption = duplicate ? `${facet.label} · ${scope}` : facet.label;
-      const option = new Option(`${caption}（${number(facet.count)}）`, facet.key);
-      option.dataset.label = caption;
-      options.push(option);
-    }
-    if (key && label && !facets.some(facet => facet.key === key)) {
-      const option = new Option(`${label}（0）`, key);
-      option.dataset.label = label;
-      options.push(option);
-    }
-    select.replaceChildren(...options);
-    select.value = key;
-  }
-  child.disabled = !child.value && !current?.children.length;
-  byId("collection-status-note").textContent = parentOptions.length && (!current || current.children.length)
-    ? "按已确认的采集类目筛选。同名小类会显示类目编号。"
-    : "类目名称待确认的商品可以继续用「品类」和关键词筛选。";
 }
 
 function renderListingPeriods() {
@@ -747,7 +701,6 @@ async function loadProducts(page = 1, { focusFirst = false, reuseFacets = false 
       products.collectionPaths = data.collection_paths || [];
       products.collectionPathIndex = new Map(products.collectionPaths.map(path => [path.key, path]));
       products.listingGroups = data.listing_months || [];
-      renderCollectionFilters();
       renderListingPeriods();
     }
     byId("product-total").textContent = `${number(data.total)} 件商品`;
@@ -909,8 +862,46 @@ async function saveProductEdit(resetCategory = false) {
   }
 }
 
+const reviewPicker = { page: 1, q: "", request: 0 };
+
+async function loadReviewPicker(page = reviewPicker.page) {
+  const request = ++reviewPicker.request;
+  const results = byId("review-product-results");
+  const pager = byId("review-product-pages");
+  pager.hidden = true;
+  results.innerHTML = '<p class="muted" role="status">正在读取商品…</p>';
+  try {
+    const data = await api("/api/review-products?" + new URLSearchParams({ page, q: reviewPicker.q }));
+    if (request !== reviewPicker.request || reviews.scope) return;
+    reviewPicker.page = data.page;
+    results.innerHTML = data.items.length ? data.items.map(product => `
+      <a class="panel review-product-card" href="?page=reviews&product=${product.id}" data-route>
+        ${productImage(product, "", null)}
+        <div class="card-content">
+          <strong>${escapeHtml(product.title)}</strong>
+          <span class="muted small">${platformTag(product.platform)} ${number(product.local_review_count)} 条已入库评论</span>
+        </div>
+      </a>`).join("") : '<p class="muted">没有找到商品。</p>';
+    pager.hidden = data.pages < 2;
+    byId("review-product-page").textContent = `${data.page} / ${data.pages}`;
+    byId("review-product-prev").disabled = data.page <= 1;
+    byId("review-product-next").disabled = data.page >= data.pages;
+  } catch (error) {
+    if (request === reviewPicker.request) results.textContent = error.message;
+  }
+}
+
+byId("review-product-search").addEventListener("submit", event => {
+  event.preventDefault();
+  reviewPicker.q = byId("review-product-query").value.trim();
+  loadReviewPicker(1);
+});
+byId("review-product-prev").addEventListener("click", () => loadReviewPicker(reviewPicker.page - 1));
+byId("review-product-next").addEventListener("click", () => loadReviewPicker(reviewPicker.page + 1));
+
 function resetReviewScope(scope) {
   if (scope === reviews.scope) return;
+  ++reviews.request;
   reviews.scope = scope;
   reviews.page = 1;
   reviews.pages = 1;
@@ -931,7 +922,7 @@ async function loadReviewProduct() {
   const productId = reviews.scope;
   if (!productId) return;
   const panel = byId("review-product");
-  const allReviews = '<a class="btn secondary small" href="?page=reviews" data-route>全部评论</a>';
+  const allReviews = '<a class="btn secondary small" href="?page=reviews" data-route>返回商品列表</a>';
   panel.innerHTML = `<span class="muted">正在读取商品…</span>${allReviews}`;
   try {
     const product = await api("/api/products/" + productId);
@@ -1040,7 +1031,7 @@ function reviewItem(review) {
 }
 
 async function loadReviews(page = 1) {
-  if (!byId("review-filter").reportValidity()) return;
+  if (!reviews.scope || !byId("review-filter").reportValidity()) return;
   const from = readField("review-year-from");
   const to = readField("review-year-to");
   if (from && to && Number(from) > Number(to)) {
@@ -1157,7 +1148,19 @@ async function importFile(input) {
 const pageLoaders = {
   dashboard: loadAnalytics,
   products: () => loadProducts(products.page),
-  reviews: () => { loadReviewProduct(); loadReviews(reviews.page); reviewTools.show(reviews.scope); },
+  reviews: () => {
+    const scoped = Boolean(reviews.scope);
+    byId("review-picker").hidden = scoped;
+    byId("review-workflow").hidden = !scoped;
+    byId("review-workspace").hidden = !scoped;
+    reviewTools.show(scoped ? reviews.scope : null);
+    if (scoped) {
+      loadReviewProduct();
+      loadReviews(reviews.page);
+    } else {
+      loadReviewPicker();
+    }
+  },
   tasks: loadTasks,
   sources: loadCaptureStatus,
   logs: loadLogs
@@ -1317,12 +1320,6 @@ byId("review-keywords").addEventListener("click", event => {
 });
 byId("sales-metric").addEventListener("change", updateSalesLabel);
 byId("platform").addEventListener("change", applyPlatformPreset);
-byId("collection-parent").addEventListener("change", () => {
-  byId("collection-child").value = "";
-  renderCollectionFilters();
-  loadProducts();
-});
-byId("collection-child").addEventListener("change", () => loadProducts());
 byId("product-page-size").addEventListener("change", event => {
   products.pageSize = Number(event.target.value);
   try { localStorage.setItem("latam-product-page-size", event.target.value); } catch { /* Keep the in-memory setting. */ }

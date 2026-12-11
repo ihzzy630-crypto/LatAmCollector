@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Leida</title>
-  <link rel="stylesheet" href="/static/app.css?v=0.10.14">
-  <script src="/static/review_tools.js?v=0.10.14" defer></script>
-  <script src="/static/app.js?v=0.10.14" defer></script>
+  <link rel="stylesheet" href="/static/app.css?v=0.10.15">
+  <script src="/static/review_tools.js?v=0.10.15" defer></script>
+  <script src="/static/app.js?v=0.10.15" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">跳到内容</a>
@@ -143,7 +143,6 @@
             </div>
             <div class="filter-tools">
               <div class="actions filter-disclosures">
-                <button class="btn disclosure" type="button" data-disclosure="collection-filter-panel" aria-controls="collection-filter-panel" aria-expanded="false">采集类目 <span class="chevron" aria-hidden="true"></span></button>
                 <button class="btn disclosure" type="button" data-disclosure="listing-periods" aria-controls="listing-periods" aria-expanded="false">上架时间 <span id="listing-period-summary" class="muted small"></span><span class="chevron" aria-hidden="true"></span></button>
                 <button class="btn disclosure" type="button" data-disclosure="product-advanced" aria-controls="product-advanced" aria-expanded="false">更多筛选 <span class="chevron" aria-hidden="true"></span></button>
               </div>
@@ -151,13 +150,6 @@
                 <button class="btn secondary" type="button" id="clear-product-filters">清空</button>
                 <button class="btn" type="submit">应用筛选</button>
               </div>
-            </div>
-            <div id="collection-filter-panel" class="filter-advanced" hidden>
-              <div class="filter-grid collection-filters">
-                <div class="field"><label for="collection-parent">采集大类</label><select id="collection-parent"><option value="">全部采集大类</option></select></div>
-                <div class="field"><label for="collection-child">采集小类</label><select id="collection-child" disabled><option value="">先选采集大类</option></select></div>
-              </div>
-              <p id="collection-status-note" class="muted small collection-status-note"></p>
             </div>
             <div id="listing-periods" class="filter-advanced" hidden>
               <p class="muted small">可以跨年多选。勾选「全年」会包含该年的所有月份。</p>
@@ -225,6 +217,21 @@
         </section>
 
         <section id="reviews" class="page" aria-labelledby="page-title" hidden>
+          <section id="review-picker" class="panel" aria-labelledby="review-picker-title" hidden>
+            <div class="panel-head"><h2 id="review-picker-title">选择商品查看评论</h2></div>
+            <div class="panel-body">
+              <form id="review-product-search" class="actions" role="search">
+                <input id="review-product-query" type="search" aria-label="商品或店铺" placeholder="搜索商品或店铺">
+                <button class="btn secondary" type="submit">搜索</button>
+              </form>
+              <div id="review-product-results" class="product-grid review-product-grid"></div>
+              <nav id="review-product-pages" class="pager" aria-label="商品分页" hidden>
+                <button id="review-product-prev" class="btn secondary" type="button">上一页</button>
+                <span id="review-product-page" class="muted small"></span>
+                <button id="review-product-next" class="btn secondary" type="button">下一页</button>
+              </nav>
+            </div>
+          </section>
           <section id="review-product" class="panel review-product" aria-label="当前商品" hidden></section>
 
           <div class="review-workflow" id="review-workflow">
@@ -249,7 +256,7 @@
             </section>
           </div>
 
-          <div class="review-workspace">
+          <div class="review-workspace" id="review-workspace" hidden>
             <div class="review-main">
               <section id="review-keyword-panel" class="panel" aria-labelledby="review-keyword-title">
                 <div class="panel-head">

@@ -45,7 +45,7 @@ from .review_capture import reconcile_review_identity, review_target
 PLATFORM_HOST = "127.0.0.1"
 PLATFORM_PORT = 8765
 PLATFORM_URL = f"http://{PLATFORM_HOST}:{PLATFORM_PORT}"
-APP_VERSION = "0.10.14"
+APP_VERSION = "0.10.15"
 
 
 def resource_path(relative: str) -> Path:
@@ -592,6 +592,29 @@ def review_query(
             values.append("%" + word + "%")
         where.append("(" + " OR ".join(topic_parts) + ")")
     return " AND ".join(where), values
+
+
+@app.get("/api/review-products")
+def review_products(page: int = 1, q: str = ""):
+    page_size = 30
+    pattern = f"%{q.strip()}%"
+    with connect() as db:
+        db.execute("BEGIN")
+        total = db.execute(
+            "SELECT COUNT(*) FROM products WHERE title LIKE ? OR shop_name LIKE ?", (pattern, pattern),
+        ).fetchone()[0]
+        pages = max(1, (total + page_size - 1) // page_size)
+        page = max(1, min(page, pages))
+        items = db.execute(
+            """SELECT p.id, p.title, p.platform, p.image_url, (
+                   SELECT COUNT(*) FROM reviews r
+                   WHERE r.platform=p.platform AND r.shop_id=p.shop_id AND r.item_id=p.item_id
+               ) AS local_review_count
+               FROM products p WHERE p.title LIKE ? OR p.shop_name LIKE ?
+               ORDER BY local_review_count DESC, p.id DESC LIMIT ? OFFSET ?""",
+            (pattern, pattern, page_size, (page - 1) * page_size),
+        ).fetchall()
+    return {"items": [dict(item) for item in items], "page": page, "pages": pages, "total": total}
 
 
 @app.get("/api/reviews")

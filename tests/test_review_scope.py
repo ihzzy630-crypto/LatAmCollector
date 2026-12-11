@@ -43,6 +43,22 @@ class ReviewScopeTests(unittest.TestCase):
         self.assertEqual((stats["total"], stats["with_media"], stats["stars"]["5"]), (3, 1, 1))
         self.assertEqual(stats["sentiments"]["负向"], 1)
 
+    def test_product_picker_counts_reviews_per_platform_and_shop_and_supports_search(self):
+        with database.connect() as db:
+            db.execute("UPDATE products SET image_url=?, shop_name=? WHERE id=1", ("https://example.com/pen.jpg", "Papelaria"))
+            db.execute("INSERT INTO products(id, platform, item_id, shop_id, title) VALUES(4, 'shein', '99', '11', 'Sem comentarios')")
+        listing = self.client.get("/api/review-products").json()
+        self.assertEqual(listing["total"], 4)
+        self.assertEqual(listing["items"][0]["id"], 1)
+        self.assertEqual({p["id"]: p["local_review_count"] for p in listing["items"]}, {1: 3, 2: 1, 3: 1, 4: 0})
+        for query in ("Caneta", "Papelaria"):
+            with self.subTest(query=query):
+                result = self.client.get("/api/review-products", params={"q": query}).json()
+                self.assertEqual(result["total"], 1)
+                self.assertEqual(result["items"][0]["image_url"], "https://example.com/pen.jpg")
+        self.assertEqual(self.client.get("/api/review-products", params={"q": "missing"}).json()["total"], 0)
+        self.assertEqual(self.client.get("/api/review-products", params={"page": 999}).json()["page"], 1)
+
     def test_charts_and_list_apply_the_same_filters_and_legacy_year_defaults(self):
         params = {"product_id": 1, "sentiment": "positive", "topic": "质量做工", "has_media": "1"}
         for route in ("/api/reviews", "/api/review-insights"):

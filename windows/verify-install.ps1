@@ -143,6 +143,12 @@ try {
     $rating = Invoke-RestMethod -Uri "$url/api/capture" -Method Post -ContentType 'application/json' -Body $ratingFixture
     if ($rating.review_batch.item_id -ne '441') { throw 'The installed app did not link the review to its product.' }
     $terms = Invoke-RestMethod -Uri "$url/api/products/1/review-keywords"
+    $reviewProducts = Invoke-RestMethod -Uri "$url/api/review-products?q=Caneta"
+    if ($reviewProducts.total -ne 1 -or $reviewProducts.items[0].id -ne 1 -or
+        $reviewProducts.items[0].local_review_count -ne 1 -or
+        !$dashboardHtml.Contains('id="review-picker"') -or $dashboardHtml.Contains('id="collection-filter-panel"')) {
+        throw 'The installed product review picker or radar filters did not match the release.'
+    }
     $packaging = $terms.keywords | Where-Object key -EQ 'bem embalado'
     $matches = Invoke-RestMethod -Uri "$url/api/reviews?product_id=1&all_years=true&keyword=bem%20embalado"
     if ($packaging.count -ne 1 -or $matches.total -ne 1) { throw 'Keyword filtering did not match the installed app review.' }

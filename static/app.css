@@ -486,8 +486,6 @@ select { text-overflow: ellipsis; }
 .stars { letter-spacing: .09em; }
 .star-track { position: relative; display: inline-block; color: #b1bcb4; }
 .star-fill { position: absolute; inset: 0 auto 0 0; color: #8b5706; overflow: hidden; }
-.collection-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 10px; max-width: 620px; }
-.collection-status-note { margin-top: 6px; }
 .card-facts { display: grid; row-gap: 4px; margin: 9px 0; padding: 8px 0; border-top: 1px solid var(--border); font-size: 11px; }
 .card-facts div { display: grid; grid-template-columns: minmax(62px, .76fr) minmax(0, 1.24fr); gap: 4px; align-items: baseline; }
 .card-facts dt { color: var(--muted); }
@@ -594,6 +592,12 @@ tbody tr:hover { background: #f7f7fe; }
 .translation-control progress::-webkit-progress-bar { background: #e4def5; }
 .translation-control progress::-webkit-progress-value { background: var(--accent); }
 .translation-control progress::-moz-progress-bar { background: var(--accent); }
+.review-product-grid { margin-top: 16px; }
+.review-product-card { display: block; overflow: hidden; color: inherit; text-decoration: none; }
+.review-product-card .product-image { aspect-ratio: 1.28; }
+.review-product-card:hover { outline: 2px solid currentColor; outline-offset: -2px; }
+.review-product-card .card-content { display: grid; gap: 6px; }
+.review-product-card strong { overflow-wrap: anywhere; }
 .review-workspace { display: grid; grid-template-columns: minmax(0, 1fr) minmax(275px, 310px); gap: var(--gap); align-items: start; }
 .review-main, .review-overview { display: grid; min-width: 0; gap: var(--gap); }
 .review-keywords { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 69px; }
