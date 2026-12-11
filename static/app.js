@@ -6,8 +6,7 @@ const platformName = value => ({ shopee: "Shopee", shein: "SHEIN", mercadolivre:
 const money = value => Number(value) > 0 ? "R$ " + Number(value).toFixed(2) : "—";
 const shortDate = value => value ? String(value).slice(0, 10) : "—";
 const dateTime = new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "short", hourCycle: "h23" });
-const priceDateTime = new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "medium", hourCycle: "h23" });
-const brazilPriceTime = new Intl.DateTimeFormat("zh-CN", {
+const priceDateTime = new Intl.DateTimeFormat("zh-CN", {
   dateStyle: "short", timeStyle: "medium", hourCycle: "h23", timeZone: "Etc/GMT+3"
 });
 const escapeCharacters = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
@@ -674,7 +673,7 @@ function renderMonthlyPrices() {
     const previous = monthlyPrices.get(before);
     const change = previous ? Math.round((current.latest_price - previous.latest_price) * 100) / 100 : null;
     rows.push(`<tr><th scope="row">${key}</th><td>${money(current.low)}</td><td>${money(current.high)}</td>
-      <td><strong>${money(current.latest_price)}</strong><span class="cell-detail">${escapeHtml(localTimestamp(current.latest_at, brazilPriceTime))}</span></td>
+      <td><strong>${money(current.latest_price)}</strong><span class="cell-detail">${escapeHtml(localTimestamp(current.latest_at, priceDateTime))}</span></td>
       <td>${change === 0 ? "持平" : priceChange(change)}</td></tr>`);
   }
   byId("price-monthly-rows").innerHTML = rows.join("");
