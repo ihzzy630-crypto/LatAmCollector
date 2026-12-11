@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from .categories import classify_stored_product
+from .product_dates import listing_time
 from .review_keywords import review_terms
 
 
@@ -24,6 +25,7 @@ DB_PATH = DATA_DIR / "latam_collector.db"
 def connect():
     conn = sqlite3.connect(DB_PATH, timeout=30)
     conn.row_factory = sqlite3.Row
+    conn.create_function("listing_time", 1, listing_time, deterministic=True)
     conn.create_function(
         "review_has_keyword", 2, lambda comment, keyword: keyword in review_terms(comment or ""), deterministic=True,
     )
@@ -103,6 +105,16 @@ def initialize() -> None:
             );
             CREATE INDEX IF NOT EXISTS idx_product_price_history
                 ON product_price_history(product_id, observed_at DESC, id DESC);
+
+            CREATE TABLE IF NOT EXISTS product_monthly_prices (
+                product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+                month TEXT NOT NULL,
+                low REAL NOT NULL,
+                high REAL NOT NULL,
+                latest_price REAL NOT NULL,
+                latest_at TEXT NOT NULL,
+                PRIMARY KEY(product_id, month)
+            );
 
             CREATE TABLE IF NOT EXISTS reviews (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,

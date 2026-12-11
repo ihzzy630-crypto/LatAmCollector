@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from typing import Any, Iterable
 
 from .categories import classify_product
+from .product_dates import BRAZIL_TIME
 
 
 def _number(value: Any, default: float = 0) -> float:
@@ -67,8 +68,7 @@ def timestamp_text(value: Any) -> str | None:
         number = int(value)
         if abs(number) > 10_000_000_000:
             number //= 1000
-        brazil_time = timezone(timedelta(hours=-3))
-        return datetime.fromtimestamp(number, tz=brazil_time).isoformat()
+        return datetime.fromtimestamp(number, tz=BRAZIL_TIME).isoformat()
     except (TypeError, ValueError, OSError):
         return None
 
@@ -398,6 +398,8 @@ def _shein_created_at(node: dict[str, Any]) -> str | None:
         node,
         ("goods_create_time", "goodsCreateTime", "create_time", "createTime", "on_sale_time", "new_goods_date"),
     )
+    if isinstance(value, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", value.strip()):
+        return value.strip()
     return timestamp_text(value)
 
 

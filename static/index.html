@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Leida</title>
-  <link rel="stylesheet" href="/static/app.css?v=0.10.9">
-  <script src="/static/review_tools.js?v=0.10.9" defer></script>
-  <script src="/static/app.js?v=0.10.9" defer></script>
+  <link rel="stylesheet" href="/static/app.css?v=0.10.10">
+  <script src="/static/review_tools.js?v=0.10.10" defer></script>
+  <script src="/static/app.js?v=0.10.10" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">跳到内容</a>
@@ -171,6 +171,11 @@
               </div>
               <p class="filter-note">公开销量为「1千+」等档位时，以档位下限标为估算。重复采集后可查看变化。</p>
             </div>
+            <details class="listing-comparison" id="listing-comparison">
+              <summary>上架月份对比 <span class="muted small" id="listing-month-summary"></span></summary>
+              <p class="muted small">按巴西利亚时间统计。勾选多个月份可一起查看，商品卡片和表格会显示平台提供的上架日期和时间。</p>
+              <div class="listing-months" id="listing-months" role="group" aria-label="选择上架月份"></div>
+            </details>
             <div id="product-filter-summary" class="filter-summary" aria-label="已应用的筛选" hidden></div>
           </form>
 
@@ -402,13 +407,29 @@
     <div class="panel-body">
       <p class="muted editor-product" id="price-history-product"></p>
       <p class="price-history-latest" id="price-history-latest" role="status"></p>
-      <canvas id="price-history-chart" width="620" height="128" role="img" aria-label="已记录的商品价格走势" hidden></canvas>
-      <div class="table-wrap" id="price-history-table" hidden>
-        <table>
-          <thead><tr><th scope="col">采集时间</th><th scope="col">价格</th><th scope="col">涨跌</th><th scope="col">来源</th></tr></thead>
-          <tbody id="price-history-rows"></tbody>
-        </table>
-      </div>
+      <section id="price-monthly" aria-labelledby="price-monthly-title" hidden>
+        <div class="price-monthly-head">
+          <h3 id="price-monthly-title">月度价格</h3>
+          <label class="inline-control">历史年份 <select id="price-history-year"></select></label>
+        </div>
+        <p class="muted small">按巴西利亚时间归月。涨跌比较连续两个月的最后采价。</p>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="月度价格明细">
+          <table>
+            <thead><tr><th scope="col">月份</th><th scope="col">最低价</th><th scope="col">最高价</th><th scope="col">最后采价</th><th scope="col">较上月</th></tr></thead>
+            <tbody id="price-monthly-rows"></tbody>
+          </table>
+        </div>
+      </section>
+      <details class="price-events" id="price-events" hidden>
+        <summary>采价与调价明细</summary>
+        <canvas id="price-history-chart" width="620" height="128" role="img" aria-label="已记录的商品价格走势" hidden></canvas>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col">采集时间</th><th scope="col">价格</th><th scope="col">涨跌</th><th scope="col">来源</th></tr></thead>
+            <tbody id="price-history-rows"></tbody>
+          </table>
+        </div>
+      </details>
       <p class="muted small" id="price-history-empty" hidden>再次采集到公开售价后，会显示价格记录。</p>
     </div>
   </dialog>

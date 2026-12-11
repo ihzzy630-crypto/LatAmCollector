@@ -216,3 +216,63 @@ class DiscoveryTests(TestCase):
         self.assertEqual((saved["price"], saved["price_delta"], saved["capture_count"]), (49.9, 7, 1))
         result = self.client.get(f"/api/products/{saved['id']}/price-history").json()
         self.assertEqual([(p["price"], p["previous_price"]) for p in result["history"]], [(49.9, 42.9), (42.9, None)])
+
+    def test_listing_months_compare_filtered_inventory_and_use_brazilian_dates(self):
+        with database.connect() as db:
+            db.executemany(
+                "INSERT INTO products(shop_id, item_id, title, created_at) VALUES ('12', ?, ?, ?)",
+                [
+                    ("1", "Caneta precise", "2026-01-01T02:59:59+00:00"),
+                    ("2", "Caneta date only", "2026-01-01"),
+                    ("3", "Caneta unknown", "invalid"),
+                    ("4", "Different product", "2026-02-01"),
+                ],
+            )
+        result = self.client.get("/api/products", params={
+            "q": "Caneta", "years": "2025,2026", "months": "2025-12,2026-01", "sort_by": "newest",
+        }).json()
+        self.assertEqual([item["listed_at_brazil"] for item in result["items"]], [
+            "2026-01-01", "2025-12-31T23:59:59",
+        ])
+        self.assertEqual(result["total"], 2)
+        self.assertEqual(result["listing_months"], [
+            {"month": "2026-01", "count": 1}, {"month": "2025-12", "count": 1}, {"month": None, "count": 1},
+        ])
+        december = self.catalog("", years="2025", months="2025-12")
+        self.assertEqual([item["item_id"] for item in december], ["1"])
+
+    def test_monthly_prices_preserve_old_evidence_and_record_unchanged_prices(self):
+        with database.connect() as db:
+            product_id = db.execute(
+                """INSERT INTO products(shop_id, item_id, title, price, price_checked_at)
+                    VALUES ('12', '99', 'Caneta', 42, '2025-10-20T12:00:00.000000+00:00')"""
+            ).lastrowid
+            db.execute(
+                """INSERT INTO product_price_history(product_id, price, observed_at, source)
+                    VALUES (?, 37, '2025-10-01T18:00:00.000000+00:00', 'detail')""", (product_id,),
+            )
+        path = f"/api/products/{product_id}/price-history"
+        self.assertEqual(self.client.get(path).json()["months"][0]["latest_price"], 42)
+        payload = {
+            "source_url": "https://shopee.com.br" + PAGE_PRODUCT_SOURCE,
+            "page_url": "https://shopee.com.br/shop/12",
+            "payload": {"items": [{"shopid": 12, "itemid": 99, "name": "Caneta"}]},
+        }
+        for when, price in [
+            ("2026-01-01T02:59:59.999999+00:00", 42),
+            ("2026-01-01T03:00:00.000000+00:00", 42),
+            ("2026-01-12T12:00:00.000000+00:00", 35),
+            ("2026-01-15T12:00:00.000000+00:00", 48),
+            ("2026-01-28T12:00:00.000000+00:00", 48),
+            ("2026-01-18T12:00:00.000000+00:00", 100),
+            ("2026-02-01T12:00:00.000000+00:00", 0),
+        ]:
+            payload["captured_at"] = when
+            payload["payload"]["items"][0]["price_brl"] = price
+            self.assertEqual(self.client.post("/api/capture", json=payload).status_code, 200)
+        result = self.client.get(path, params={"limit": 1}).json()
+        self.assertEqual(len(result["history"]), 1)
+        self.assertEqual([(m["month"], m["low"], m["high"], m["latest_price"]) for m in result["months"]], [
+            ("2026-01", 35, 48, 48), ("2025-12", 42, 42, 42), ("2025-10", 37, 42, 42),
+        ])
+        self.assertEqual(result["months"][0]["latest_at"], "2026-01-28T12:00:00.000000+00:00")

@@ -5,6 +5,7 @@ import io
 import json
 import math
 import os
+import re
 import shutil
 import sqlite3
 import socket
@@ -32,14 +33,15 @@ from .discovery import (
     public_storefront_page, record_sale, shopee_listing_source, window_start,
 )
 from .parser import detect_platform, parse_products, parse_reviews
-from .price_tracking import observed_at, record_price, usable_price
+from .price_tracking import monthly_price_history, observed_at, record_price, usable_price
+from .product_dates import listing_time
 from .review_capture import reconcile_review_identity, review_target
 
 
 PLATFORM_HOST = "127.0.0.1"
 PLATFORM_PORT = 8765
 PLATFORM_URL = f"http://{PLATFORM_HOST}:{PLATFORM_PORT}"
-APP_VERSION = "0.10.9"
+APP_VERSION = "0.10.10"
 
 
 def resource_path(relative: str) -> Path:
@@ -158,8 +160,14 @@ def product_query(params: dict[str, Any]) -> tuple[str, list[Any]]:
     years = [value.strip() for value in raw_years.split(",")
              if len(value.strip()) == 4 and value.strip().isdigit()]
     if years:
-        where.append("(substr(created_at, 1, 4) IN (" + ",".join("?" for _ in years) + ") OR created_at IS NULL OR created_at='')")
+        where.append("(substr(listing_time(created_at), 1, 4) IN (" + ",".join("?" for _ in years) +
+                     ") OR listing_time(created_at) IS NULL)")
         values.extend(years)
+    months = sorted({month for month in str(params.get("months") or "").split(",")
+                     if re.fullmatch(r"[0-9]{4}-(?:0[1-9]|1[0-2])", month)})
+    if months:
+        where.append("substr(listing_time(created_at), 1, 7) IN (" + ",".join("?" for _ in months) + ")")
+        values.extend(months)
     if params.get("min_price") not in (None, ""):
         where.append("price >= ?")
         values.append(float(params["min_price"]))
@@ -236,6 +244,7 @@ def enrich_product(item: dict[str, Any]) -> dict[str, Any]:
     historical = max(0, int(item.get("historical_sold") or 0))
     rating = max(0.0, float(item.get("rating") or 0))
     age_days = product_age_days(item.get("created_at"))
+    item["listed_at_brazil"] = listing_time(item.get("created_at"))
     demand = min(35.0, math.log10(monthly + 1) * 11.66)
     proof = min(15.0, math.log10(historical + 1) * 3.0)
     rating_score = min(20.0, max(0.0, (rating - 3.0) * 10.0))
@@ -270,6 +279,7 @@ def products(
     category: str = "",
     year: str = "",
     years: str = "",
+    months: str = "",
     min_price: str = "",
     max_price: str = "",
     sales_metric: str = "monthly",
@@ -297,12 +307,14 @@ def products(
     params = {**locals(), "discovered_since": cutoff if discovery == "recent" else ""}
     where, values = product_query(params)
     facet_where, facet_values = product_query({**params, "category": ""})
+    listing_where, listing_values = product_query({**params, "months": ""})
     catalog = "products"
     if discovery == "growth":
         catalog = f"({GROWTH_CATALOG})"
         bounds = [cutoff[:10], cutoff] * 2
         values = bounds + values
         facet_values = bounds + facet_values
+        listing_values = bounds + listing_values
     sort_columns = {
         "historical_sold": "historical_sold",
         "monthly_sold": "monthly_sold",
@@ -310,7 +322,7 @@ def products(
         "price": "price",
         "rating": "rating",
         "reviews": "review_count",
-        "newest": "created_at",
+        "newest": "listing_time(created_at)",
         "updated": "imported_at",
         "first_seen": "first_seen_at",
         "price_changed": "price_changed_at",
@@ -319,6 +331,11 @@ def products(
     with connect() as db:
         db.execute("BEGIN")
         counts = category_counts(db, facet_where, facet_values, catalog)
+        listings = db.execute(
+            f"""SELECT substr(listing_time(created_at), 1, 7) AS month, COUNT(*) AS count
+                FROM {catalog} WHERE {listing_where} GROUP BY month ORDER BY month DESC""",
+            listing_values,
+        ).fetchall()
         total = db.execute(f"SELECT COUNT(*) FROM {catalog} WHERE {where}", values).fetchone()[0]
         page = min(page, max(1, (total + page_size - 1) // page_size))
         if sort_by == "opportunity":
@@ -339,6 +356,7 @@ def products(
     return {
         "total": total, "page": page, "page_size": page_size, "items": items,
         "category_groups": CATEGORY_GROUPS, "category_counts": counts,
+        "listing_months": [dict(row) for row in listings],
     }
 
 
@@ -387,7 +405,8 @@ def price_history(product_id: int, limit: int = 60):
                 WHERE product_id=? ORDER BY observed_at DESC, id DESC LIMIT ?""",
             (product_id, min(max(limit, 1), 200)),
         ).fetchall()
-    return {**dict(product), "history": [dict(row) for row in rows]}
+        months = monthly_price_history(db, product_id, product)
+    return {**dict(product), "history": [dict(row) for row in rows], "months": months}
 
 
 @app.patch("/api/products/{product_id}")

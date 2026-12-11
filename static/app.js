@@ -7,6 +7,9 @@ const money = value => Number(value) > 0 ? "R$ " + Number(value).toFixed(2) : "�
 const shortDate = value => value ? String(value).slice(0, 10) : "—";
 const dateTime = new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "short", hourCycle: "h23" });
 const priceDateTime = new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "medium", hourCycle: "h23" });
+const brazilPriceTime = new Intl.DateTimeFormat("zh-CN", {
+  dateStyle: "short", timeStyle: "medium", hourCycle: "h23", timeZone: "Etc/GMT+3"
+});
 const escapeCharacters = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 const escapeHtml = value => String(value ?? "").replace(/[&<>"']/g, char => escapeCharacters[char]);
 const titles = {
@@ -31,6 +34,7 @@ const priceSources = { card: "网页标价", detail: "商品详情", list: "商�
 
 const products = {
   page: 1, pages: 1, items: [], request: 0, categoryGroups: [], entry: "", discovery: "",
+  listingMonths: new Set(),
   view: matchMedia("(max-width: 760px)").matches ? "cards" : "table"
 };
 const reviews = { page: 1, pages: 1, scope: "", request: 0, keyword: null };
@@ -38,6 +42,7 @@ let currentPage = "dashboard";
 let lastCapture = null;
 let editingProduct = null;
 let priceHistoryRequest = 0;
+let monthlyPrices = new Map();
 let toastTimer;
 
 try {
@@ -254,12 +259,14 @@ function productParams(page) {
   const params = new URLSearchParams({ page, page_size: 50 });
   for (const id of filterIds) params.set(id.replaceAll("-", "_"), readField(id));
   params.set("years", [...document.querySelectorAll(".product-year:checked")].map(box => box.value).join(","));
+  params.set("months", [...products.listingMonths].sort().join(","));
   if (products.discovery) params.set("discovery", products.discovery);
   return params;
 }
 
 function resetProductFilters({ defaults = false, allYears = false } = {}) {
   byId("product-filter").reset();
+  products.listingMonths.clear();
   if (!defaults) {
     byId("min-price").value = "";
     byId("min-sales").value = "";
@@ -325,6 +332,7 @@ function renderProductFilterSummary(params) {
     ["max-price", "价格 ≤ R$", params.get("max_price")],
     ["min-sales", params.get("sales_metric") === "historical" ? "累计销 ≥" : "月销 ≥", params.get("min_sales")],
     ["max-sales", "销量 ≤", params.get("max_sales")], ["years", "上架", params.get("years").replaceAll(",", " / ")],
+    ["months", "上架月份", params.get("months").replaceAll(",", " / ")],
     ["min-growth", "增长 ≥", params.get("min_growth")], ["min-rating", "评分 ≥", params.get("min_rating")],
     ["min-reviews", "评论 ≥", params.get("min_reviews")], ["location", "地区", params.get("location")],
     ["sales-quality", "口径", ({ exact: "精确值", estimated: "估算档位" })[params.get("sales_quality")]],
@@ -345,6 +353,7 @@ function renderProductFilterSummary(params) {
 
 function removeProductFilter(field) {
   if (field === "years") document.querySelectorAll(".product-year").forEach(box => { box.checked = false; });
+  else if (field === "months") products.listingMonths.clear();
   else byId(field).value = "";
   if (field === "q") byId("workspace-query").value = "";
   const entry = new URLSearchParams(products.entry);
@@ -356,6 +365,29 @@ function removeProductFilter(field) {
     products.entry = entry.toString();
   }
   loadProducts();
+}
+
+function renderListingMonths(groups) {
+  const container = byId("listing-months");
+  const activeMonth = document.activeElement?.dataset.listingMonth;
+  const counts = new Map(groups.filter(group => group.month).map(({ month, count }) => [month, count]));
+  const knownMonths = counts.size;
+  for (const month of products.listingMonths) if (!counts.has(month)) counts.set(month, 0);
+  const unknown = groups.find(group => !group.month)?.count || 0;
+  byId("listing-month-summary").textContent =
+    (products.listingMonths.size ? `已选 ${products.listingMonths.size} 个月` : `${knownMonths} 个月有商品`) +
+    (unknown ? ` · ${number(unknown)} 件上架时间未知` : "");
+  container.innerHTML = [...counts].sort(([a], [b]) => b.localeCompare(a)).map(([month, count]) => {
+    const key = escapeHtml(month);
+    return `<label><input type="checkbox" data-listing-month="${key}" ${products.listingMonths.has(month) ? "checked" : ""}>
+      ${key}<span class="muted small">${number(count)} 件</span></label>`;
+  }).join("") || '<span class="muted small">当前筛选范围内暂无可对比的上架月份。</span>';
+  if (activeMonth) [...container.querySelectorAll("input")].find(input => input.dataset.listingMonth === activeMonth)
+    ?.focus({ preventScroll: true });
+}
+
+function listingLabel(product) {
+  return product.listed_at_brazil?.replace("T", " ") || "上架时间未知";
 }
 
 function salesMarkup(product, key, showText = false) {
@@ -444,7 +476,7 @@ function productCard(product) {
     <div class="card-content">
       <h3 class="product-title" title="${title}" lang="pt-BR">${title}</h3>
       <p class="shop-line" title="${shop}">${shop}</p>
-      <div class="card-meta">${collectionBadge(product)}${productCategory(product)}${discoverySource(product)}${product.created_at ? `<span>${escapeHtml(shortDate(product.created_at))} 上架</span>` : ""}</div>
+      <div class="card-meta">${collectionBadge(product)}${productCategory(product)}${discoverySource(product)}<span title="巴西利亚时间">${escapeHtml(listingLabel(product))}${product.listed_at_brazil ? " 上架" : ""}</span></div>
       <div class="card-price-line">${productPrice(product)}${platformRating(product)}</div>
       <div class="card-sales">
         <div><span class="sale-title">月销量</span>${salesMarkup(product, "monthly")}</div>
@@ -468,7 +500,7 @@ function productRow(product, metric) {
         ${product.note ? `<span class="cell-detail product-row-note" title="${escapeHtml(product.note)}">备注 · ${escapeHtml(product.note)}</span>` : ""}
       </div>
     </div></td>
-    <td>${productCategory(product)}<span class="cell-detail">${escapeHtml(shortDate(product.created_at))}</span></td>
+    <td>${productCategory(product)}<span class="cell-detail" title="巴西利亚时间">${escapeHtml(listingLabel(product))}</span></td>
     <td>${productPrice(product)}</td>
     <td>${salesMarkup(product, "monthly", true)}</td><td>${salesMarkup(product, "historical", true)}</td>
     <td>${products.discovery === "growth" ? growthEvidence(product) : delta(product[metric + "_sold_delta"])}</td>
@@ -532,6 +564,7 @@ async function loadProducts(page = 1, { focusFirst = false } = {}) {
     fillCategorySelect(category, category.value, data.category_counts || {});
     byId("product-total").textContent = `${number(data.total)} 件商品`;
     renderProductFilterSummary(params);
+    renderListingMonths(data.listing_months || []);
     byId("product-empty").hidden = data.items.length > 0;
     if (!data.items.length) {
       const hints = {
@@ -600,15 +633,21 @@ async function showPriceHistory(product) {
   const request = ++priceHistoryRequest;
   byId("price-history-product").textContent = product.title;
   byId("price-history-latest").textContent = "正在读取价格记录…";
-  for (const id of ["price-history-chart", "price-history-table", "price-history-empty"]) byId(id).hidden = true;
+  for (const id of ["price-history-chart", "price-monthly", "price-events", "price-history-empty"]) byId(id).hidden = true;
+  byId("price-events").open = false;
   dialog.showModal();
   try {
     const data = await api(`/api/products/${product.id}/price-history`);
     if (request !== priceHistoryRequest || !dialog.open) return;
     const checked = data.price_checked_at ? ` · 最近采集 ${localTimestamp(data.price_checked_at, priceDateTime)}` : "";
     byId("price-history-latest").textContent = `当前记录价 ${money(data.price)}${checked}`;
-    byId("price-history-table").hidden = !data.history.length;
-    byId("price-history-empty").hidden = Boolean(data.history.length);
+    monthlyPrices = new Map((data.months || []).map(entry => [entry.month, entry]));
+    const years = [...new Set([...monthlyPrices.keys()].map(month => month.slice(0, 4)))];
+    byId("price-history-year").replaceChildren(...years.map(year => new Option(year + " 年", year)));
+    byId("price-monthly").hidden = !years.length;
+    byId("price-events").hidden = !data.history.length;
+    byId("price-history-empty").hidden = Boolean(data.history.length || years.length);
+    if (years.length) renderMonthlyPrices();
     byId("price-history-rows").innerHTML = data.history.map(entry => {
       const change = entry.previous_price === null ? 0 : entry.price - entry.previous_price;
       return `<tr><td>${escapeHtml(localTimestamp(entry.observed_at, priceDateTime))}</td><td>${money(entry.price)}</td>
@@ -619,6 +658,26 @@ async function showPriceHistory(product) {
   } catch (error) {
     if (request === priceHistoryRequest && dialog.open) byId("price-history-latest").textContent = error.message;
   }
+}
+
+function renderMonthlyPrices() {
+  const year = Number(byId("price-history-year").value);
+  const rows = [];
+  for (let month = 12; month >= 1; month--) {
+    const key = `${year}-${String(month).padStart(2, "0")}`;
+    const current = monthlyPrices.get(key);
+    if (!current) {
+      rows.push(`<tr><th scope="row">${key}</th><td colspan="4" class="muted">暂无采价</td></tr>`);
+      continue;
+    }
+    const before = month === 1 ? `${year - 1}-12` : `${year}-${String(month - 1).padStart(2, "0")}`;
+    const previous = monthlyPrices.get(before);
+    const change = previous ? Math.round((current.latest_price - previous.latest_price) * 100) / 100 : null;
+    rows.push(`<tr><th scope="row">${key}</th><td>${money(current.low)}</td><td>${money(current.high)}</td>
+      <td><strong>${money(current.latest_price)}</strong><span class="cell-detail">${escapeHtml(localTimestamp(current.latest_at, brazilPriceTime))}</span></td>
+      <td>${change === 0 ? "持平" : priceChange(change)}</td></tr>`);
+  }
+  byId("price-monthly-rows").innerHTML = rows.join("");
 }
 
 function editProduct(product, field) {
@@ -1013,6 +1072,14 @@ for (const form of ["product-filter", "review-filter"]) {
   }, true);
 }
 byId("clear-product-filters").addEventListener("click", clearProductFilters);
+byId("listing-months").addEventListener("change", event => {
+  const month = event.target.dataset.listingMonth;
+  if (!month) return;
+  if (event.target.checked) products.listingMonths.add(month);
+  else products.listingMonths.delete(month);
+  loadProducts();
+});
+byId("price-history-year").addEventListener("change", renderMonthlyPrices);
 byId("product-filter-summary").addEventListener("click", event => {
   const chip = event.target.closest("[data-remove-product-filter]");
   if (chip) removeProductFilter(chip.dataset.removeProductFilter);
