@@ -91,3 +91,12 @@ test("The driver pauses after a denial or a repeated response, keeping the confi
     assert.match(last.message, mode === "denied" ? /429/ : /重复/);
   }
 });
+
+test("Review driver tolerates missing dependencies and ignores verification pages", () => {
+  const context = { location: { href: "https://shopee.com.br/verify/traffic?next=/product/12/441" } };
+  vm.runInNewContext(script("review_driver.js"), context);
+  Object.assign(context, { document: {}, module: { exports: {} }, URL, LatAmReviewObserver: {} });
+  vm.runInNewContext(script("review_core.js"), context);
+  assert.equal(typeof context.LatAmReviews.productPage, "function");
+  vm.runInNewContext(script("review_driver.js"), context);
+});

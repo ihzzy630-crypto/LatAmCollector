@@ -15,38 +15,48 @@
       <div>
         <p class="brand">Leida</p>
         <h1 id="page-title">Shopee 批量采集</h1>
-        <p id="page-description" class="muted">把巴西站的分类和葡语搜索词加入队列。常规采集会跳过已入库商品。</p>
+        <p id="page-description" class="muted">巴西站 · 常规采集会跳过已入库商品。</p>
       </div>
       <a class="button" href="http://127.0.0.1:8765/" target="_blank" rel="noopener">打开 Leida ↗</a>
     </header>
 
-    <div class="panel listing-views" id="listing-views">
+    <section id="sources" class="panel sources">
+      <div class="section-title">
+        <div role="tablist" aria-label="采集来源" id="source-tabs">
+          <button role="tab" id="tab-open" aria-controls="opened" aria-selected="true">已打开的列表</button>
+          <button role="tab" id="tab-category" aria-controls="categories" aria-selected="false" tabindex="-1">分类与子类</button>
+          <button role="tab" id="tab-keyword" aria-controls="keywords" aria-selected="false" tabindex="-1">关键词搜索</button>
+        </div>
+        <a href="https://shopee.com.br/" target="_blank" rel="noopener">打开 Shopee 巴西站 ↗</a>
+      </div>
+      <div class="listing-views" id="listing-views">
       <label for="listing-mode">新增采集入口的排序</label>
       <select id="listing-mode" data-edit>
+        <option value="all">热门 → 最新上架 → 热销</option>
+        <option value="sales">只采热销</option>
         <option value="both">原排序 + 最新上架</option>
         <option value="newest">只采最新上架</option>
         <option value="original">原排序</option>
       </select>
-      <a href="http://127.0.0.1:8765/?page=products&amp;discovery=recent" target="_blank" rel="noopener">查看本地新发现 ↗</a>
-    </div>
-
-    <div id="sources" class="sources">
-      <section class="panel" aria-labelledby="category-title">
-        <div class="section-title">
-          <h2 id="category-title">分类与子类</h2>
-          <a href="https://shopee.com.br/" target="_blank" rel="noopener">打开 Shopee 巴西站 ↗</a>
-        </div>
-        <p class="muted">在 Shopee 打开分类页，展开「Mais」后，可读取页面上已出现的子类链接。</p>
+      </div>
+      <section id="opened" role="tabpanel" aria-labelledby="tab-open">
         <div class="actions">
-          <button id="discover" data-edit type="button">读取已打开的分类</button>
+          <span id="open-count" role="status"></span>
+          <button id="open-lists" data-edit type="button" hidden>追加到队列</button>
+        </div>
+        <div id="open-names"></div>
+      </section>
+      <section id="categories" role="tabpanel" aria-labelledby="tab-category" hidden>
+        <div class="actions">
+          <button id="discover" data-edit type="button">读取页面内的分类</button>
+          <button id="toggle-all" data-edit type="button" hidden>取消全选</button>
           <button id="add-categories" data-edit type="button" disabled>添加选中</button>
         </div>
         <p id="discovery-feedback" class="muted feedback" role="status"></p>
         <div id="category-choices" class="choices" aria-label="发现的分类"></div>
       </section>
 
-      <section class="panel" aria-labelledby="keyword-title">
-        <h2 id="keyword-title">葡语搜索词</h2>
+      <section id="keywords" role="tabpanel" aria-labelledby="tab-keyword" hidden>
         <div class="actions">
           <select id="keyword-group" data-edit aria-label="关键词分组"></select>
           <button id="add-group" data-edit type="button">添加这组</button>
@@ -56,15 +66,17 @@
         <textarea id="custom" data-edit rows="3" placeholder="organizador de gaveta"></textarea>
         <div class="actions">
           <button id="add-custom" data-edit type="button">添加输入内容</button>
-          <span id="edit-feedback" class="muted feedback" role="status"></span>
         </div>
       </section>
-    </div>
+      <p id="edit-feedback" class="feedback" role="status"></p>
+    </section>
 
     <section class="panel queue-panel" aria-labelledby="queue-title">
       <div class="section-title">
         <h2 id="queue-title">采集队列</h2>
+        <a href="http://127.0.0.1:8765/?page=products&amp;discovery=recent" target="_blank" rel="noopener">查看本地新发现 ↗</a>
         <div class="queue-actions">
+          <button id="complete-sorts" data-edit class="quiet" type="button" title="为现有入口补齐热门、最新和热销，保留已采页数">补齐缺失排序</button>
           <button id="requeue-done" data-edit class="quiet" type="button" title="重新采集已完成的入口并更新商品销量和价格">重采已完成</button>
           <button id="clear-done" data-edit class="quiet" type="button">清理已完成</button>
         </div>
@@ -81,11 +93,23 @@
         </div>
         <p id="queue-stats" class="muted"></p>
       </div>
+      <progress id="completion" aria-label="已结束的采集入口" value="0" max="1"></progress>
       <div id="queue-status" class="status" role="status">等待读取队列</div>
       <p class="muted small">保持此标签页和本地平台运行。遇到验证或访问受限时，处理当前采集页后再点继续。</p>
+      <div class="actions" id="queue-tools">
+        <input id="find-entry" type="search" placeholder="搜索分类、关键词或链接" aria-label="搜索队列">
+        <select id="entry-filter" aria-label="按状态查看">
+          <option value="">全部状态</option><option value="queued">等待</option>
+          <option value="running">采集中</option><option value="paused">已暂停</option>
+          <option value="done">已结束</option>
+        </select>
+        <span class="muted small" id="match-count" role="status"></span>
+        <button type="button" class="quiet" id="reset-filter" hidden>清除筛选</button>
+        <button id="remove-selected" type="button" disabled>批量移除</button>
+      </div>
       <div class="table-wrap">
         <table>
-          <thead><tr><th scope="col">采集入口</th><th scope="col">状态</th><th scope="col">页数</th><th scope="col">入库条次</th><th scope="col">新增商品</th><th scope="col">跳过条次</th><th id="operations" scope="col">操作</th></tr></thead>
+          <thead><tr><th scope="col"><input type="checkbox" id="select-visible" aria-label="全选当前筛选结果中可移除的入口" disabled>采集入口</th><th scope="col">状态</th><th scope="col">页数</th><th scope="col">入库条次</th><th scope="col">新增商品</th><th scope="col">跳过条次</th><th id="operations" scope="col">操作</th></tr></thead>
           <tbody id="entries"></tbody>
         </table>
       </div>

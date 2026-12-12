@@ -37,6 +37,23 @@ class ProductImageTests(unittest.TestCase):
         self.assertEqual(self.download.call_count, 1)
         self.assertFalse(list(database.DB_PATH.parent.glob("image_cache/*.tmp")))
 
+    def test_small_cards_reuse_previous_cache_and_request_smaller_new_images(self):
+        image_cache.thumbnail(self.url, 480)
+        response = self.client.get("/api/products/1/image?size=320")
+        with Image.open(io.BytesIO(response.content)) as image:
+            self.assertEqual(image.size, (320, 213))
+        small = self.client.get("/api/products/1/image?size=224")
+        with Image.open(io.BytesIO(small.content)) as image:
+            self.assertEqual(image.size, (224, 149))
+        compact = self.client.get("/api/products/1/image?size=160")
+        with Image.open(io.BytesIO(compact.content)) as image:
+            self.assertEqual(image.size, (160, 106))
+        self.download.assert_called_once()
+        image_cache.thumbnail(self.url + "-compact", 160)
+        self.download.assert_called_with(self.url + "-compact@resize_w160_nl")
+        image_cache.thumbnail(self.url + "-fresh", 320)
+        self.download.assert_called_with(self.url + "-fresh@resize_w320_nl")
+
     def test_image_response_is_cacheable_and_new_image_invalidates_the_browser_cache(self):
         first = self.client.get("/api/products/1/image")
         self.assertEqual(first.status_code, 200)
@@ -51,6 +68,12 @@ class ProductImageTests(unittest.TestCase):
         self.assertEqual(renewed.status_code, 200)
         self.assertNotEqual(renewed.headers["etag"], etag)
         self.assertEqual(self.download.call_count, 2)
+
+    def test_warm_image_does_not_queue_behind_a_downloader(self):
+        expected = image_cache.thumbnail(self.url, 480)
+        with patch.object(image_cache, "_locks", []):
+            self.assertEqual(image_cache.thumbnail(self.url, 480), expected)
+        self.download.assert_called_once()
 
     def test_download_failure_falls_back_without_caching_a_broken_image(self):
         self.download.side_effect = OSError("CDN unavailable")

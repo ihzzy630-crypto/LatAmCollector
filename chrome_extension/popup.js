@@ -266,4 +266,20 @@ async function refreshLoop() {
   }
 }
 
+function showQueueSummary(value) {
+  const summary = document.getElementById("queue-summary");
+  const entries = value?.entries || [];
+  summary.hidden = !entries.length;
+  if (!entries.length) return;
+  const done = entries.filter(entry => entry.status === "done").length;
+  const labels = { running: "采集中", paused: "已暂停", done: "已完成", idle: "待开始" };
+  summary.dataset.state = value.status;
+  summary.textContent = `${value.needsReview ? "需处理" : labels[value.status] || "待开始"} · ${done}/${entries.length}`;
+}
+
+const queueKey = "latamShopeeQueueV1";
+chrome.storage.local.get(queueKey).then(data => showQueueSummary(data[queueKey]));
+chrome.storage.onChanged?.addListener((changes, area) => {
+  if (area === "local" && changes[queueKey]) showQueueSummary(changes[queueKey].newValue);
+});
 refreshLoop();

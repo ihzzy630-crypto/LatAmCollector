@@ -343,6 +343,7 @@ def products(
     compact: bool = False,
     include_facets: bool = True,
     include_collection_paths: bool = True,
+    facets_only: bool = False,
 ):
     page = max(page, 1)
     page_size = min(max(page_size, 1), 200)
@@ -381,7 +382,7 @@ def products(
     paths = None
     with connect() as db:
         db.execute("BEGIN")
-        if include_facets:
+        if include_facets or facets_only:
             if include_collection_paths:
                 paths = collection_facets(db, catalog, collection_where, collection_values)
             listings = db.execute(
@@ -395,6 +396,8 @@ def products(
             }
             if include_collection_paths:
                 facets["collection_paths"] = paths
+            if facets_only:
+                return facets
         total = db.execute(f"SELECT COUNT(*) FROM {catalog} WHERE {where}", values).fetchone()[0]
         page = min(page, max(1, (total + page_size - 1) // page_size))
         if sort_by == "opportunity":
@@ -462,7 +465,7 @@ def product_detail(product_id: int):
 
 @app.get("/api/products/{product_id}/image")
 def product_thumbnail(product_id: int, request: Request, size: int = 480):
-    if size not in (160, 480):
+    if size not in (160, 224, 320, 480):
         raise HTTPException(422, "Unsupported thumbnail size")
     with connect() as db:
         row = db.execute("SELECT image_url FROM products WHERE id=?", (product_id,)).fetchone()

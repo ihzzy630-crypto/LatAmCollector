@@ -98,9 +98,11 @@ function emptyState(message, details = "", action = "") {
 
 function productImage(product, classes = "", target = webUrl(product.product_url), priority = false) {
   const src = webUrl(product.image_url);
-  const size = classes.includes("thumb") ? 160 : 480;
-  const thumbnail = product.id ? `/api/products/${product.id}/image?size=${size}&v=${encodeURIComponent(src)}` : src;
-  const image = src ? `<img src="${escapeHtml(thumbnail)}" data-original="${escapeHtml(src)}" alt="" width="${size}" height="${size}"
+  const imageSize = window.matchMedia("(min-width: 1440px)").matches ? 160 : 320;
+  const size = classes.includes("thumb") ? 160 : imageSize;
+  // Use one cacheable image URL across cards, rows and review pages.
+  const thumbnail = product.id ? `/api/products/${product.id}/image?size=${imageSize}&v=${encodeURIComponent(src)}` : src;
+  const image = src ? `<img src="${escapeHtml(thumbnail)}" alt="" width="${size}" height="${size}"
       loading="${priority ? "eager" : "lazy"}" fetchpriority="${priority ? "high" : "auto"}" decoding="async" referrerpolicy="no-referrer">` : "";
   const fallback = `<span class="image-fallback"${src ? " hidden" : ""}>${src ? "图片不可用" : "暂无图片"}</span>`;
   return target
@@ -111,12 +113,6 @@ function productImage(product, classes = "", target = webUrl(product.product_url
 document.addEventListener("error", event => {
   const image = event.target;
   if (!image.matches?.(".product-image img")) return;
-  if (image.dataset.original) {
-    const original = image.dataset.original;
-    delete image.dataset.original;
-    image.src = original;
-    return;
-  }
   image.hidden = true;
   image.nextElementSibling.hidden = false;
 }, true);
@@ -553,10 +549,11 @@ function drawProductTrend(canvas, trend) {
 }
 
 function productCard(product, index) {
+  const firstRow = window.matchMedia("(min-width: 1750px)").matches ? 10 : 1;
   const shop = escapeHtml(product.shop_name || "店铺未知");
   return `<article class="panel product-card">
     <div class="image-stage">
-      ${productImage(product, "", webUrl(product.product_url), index === 0)}
+      ${productImage(product, "", webUrl(product.product_url), index < firstRow)}
       <div class="image-overlay">${platformTag(product.platform)}${favoriteButton(product)}</div>
     </div>
     <div class="card-content">
@@ -680,8 +677,12 @@ async function loadProducts(page = 1, { focusFirst = false, reuseFacets = false 
   const filter = new URLSearchParams(params);
   for (const key of ["page", "page_size", "sort_by"]) filter.delete(key);
   const facetKey = filter.toString();
-  const includeFacets = !reuseFacets || facetKey !== products.facetKey;
-  if (!includeFacets) params.set("include_facets", "false");
+  if (!reuseFacets || facetKey !== products.facetKey) {
+    products.facetController?.abort();
+    products.facetController = null;
+    products.facetKey = "";
+  }
+  params.set("include_facets", "false");
   try {
     const data = await api("/api/products?" + params, { signal: controller.signal });
     if (request !== products.request) return;
@@ -689,14 +690,6 @@ async function loadProducts(page = 1, { focusFirst = false, reuseFacets = false 
     products.pages = updatePager("product", data);
     products.items = data.items;
     products.metric = params.get("sales_metric");
-    if (includeFacets) {
-      products.facetKey = facetKey;
-      products.categoryGroups = Array.isArray(data.category_groups) ? data.category_groups : [];
-      const category = byId("category");
-      fillCategorySelect(category, category.value, data.category_counts || {});
-      products.listingGroups = data.listing_months || [];
-      renderListingPeriods();
-    }
     byId("product-total").textContent = `${number(data.total)} 件商品`;
     renderProductFilterSummary(params);
     byId("product-empty").hidden = data.items.length > 0;
@@ -711,6 +704,7 @@ async function loadProducts(page = 1, { focusFirst = false, reuseFacets = false 
     }
     renderProducts();
     if (focusFirst && currentPage === "products") focusFirstProduct();
+    if (facetKey !== products.facetKey) loadProductFacets(filter, facetKey);
   } catch (error) {
     if (request !== products.request) return;
     byId("product-total").textContent = "读取失败";
@@ -719,6 +713,26 @@ async function loadProducts(page = 1, { focusFirst = false, reuseFacets = false 
     byId("product-pager").hidden = true;
     byId("product-empty").hidden = false;
     byId("product-empty").innerHTML = emptyState(error.message, "可以点击页面右上角重新读取。");
+  }
+}
+
+async function loadProductFacets(filter, key) {
+  const controller = new AbortController();
+  products.facetController = controller;
+  products.facetKey = key;
+  filter.set("facets_only", "true");
+  try {
+    const data = await api("/api/products?" + filter, { signal: controller.signal });
+    if (products.facetController !== controller) return;
+    products.categoryGroups = data.category_groups;
+    const category = byId("category");
+    fillCategorySelect(category, category.value, data.category_counts);
+    products.listingGroups = data.listing_months;
+    renderListingPeriods();
+  } catch (error) {
+    if (controller.signal.aborted) return;
+    products.facetKey = "";
+    toast("筛选统计读取失败，可刷新重试。");
   }
 }
 
@@ -1186,11 +1200,12 @@ function renderRoute({ focus = false } = {}) {
   byId("refresh-page").hidden = !pageLoaders[currentPage];
   updateSubtitle();
   if (currentPage !== "reviews") reviewTools.show(null);
-  pageLoaders[currentPage]?.();
+  const loading = pageLoaders[currentPage]?.();
   if (focus) {
     title.focus({ preventScroll: true });
     window.scrollTo(0, 0);
   }
+  return loading;
 }
 
 function setDisclosure(button, expanded) {
@@ -1344,6 +1359,8 @@ document.querySelectorAll("dialog").forEach(dialog => dialog.addEventListener("c
 byId("json-file").addEventListener("change", event => importFile(event.target));
 
 loadService();
-loadStats();
-loadOptions();
-renderRoute();
+const initialPageLoad = renderRoute();
+Promise.resolve(currentPage === "products" ? initialPageLoad : undefined).then(() => {
+  loadStats();
+  loadOptions();
+});

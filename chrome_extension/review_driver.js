@@ -3,6 +3,8 @@
 
   const core = globalThis.LatAmReviews;
   const observer = globalThis.LatAmReviewObserver;
+  if (typeof core?.productPage !== "function" || !observer) return;
+  if (core.pageIssue(location.href)) return;
   const POLL_MS = 850;
   const PAGE_DELAY_MS = 2600;
   let active = null;

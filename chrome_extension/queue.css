@@ -13,20 +13,31 @@
 body { margin: 0; }
 main { max-width: 1250px; margin: auto; padding: 28px clamp(14px, 3vw, 40px) 48px; }
 h1, h2, p { margin: 0; }
-h1 { font-size: clamp(25px, 3vw, 34px); line-height: 1.2; margin-bottom: 8px; }
+h1 { font-size: clamp(22px, 2vw, 28px); line-height: 1.2; margin-bottom: 8px; }
 h2 { font-size: 17px; }
 a { color: var(--accent); text-underline-offset: 3px; }
 .muted { color: var(--muted); }
 .small { font-size: 12px; }
 .brand { color: #dad2fc; font-weight: 700; margin-bottom: 6px; }
 .topbar, .section-title, .run-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
-.topbar { margin-bottom: 17px; padding: 22px; border-radius: 13px; background: linear-gradient(115deg, #202749, #392f70); color: #fff; }
+.topbar { margin-bottom: 17px; padding: 16px 22px; border-radius: 13px; background: linear-gradient(115deg, #202749, #392f70); color: #fff; }
 .topbar .muted { color: #ddd8f5; }
 .topbar .button { color: #3b2f83; }
-.sources { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 16px; align-items: start; }
+.sources { margin-bottom: 16px; }
+.sources > .section-title { border-bottom: 1px solid var(--border); padding-bottom: 8px; }
+#source-tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+#source-tabs button { border: 0; color: var(--muted); padding: 9px 14px; }
+#source-tabs [aria-selected="true"] { background: #eeecff; color: var(--accent-dark); }
+#open-names { display: flex; flex-wrap: wrap; gap: 6px; max-height: 115px; overflow: auto; }
+#open-names span { background: #f3f5fa; border-radius: 5px; padding: 4px 9px; margin-top: 8px; overflow-wrap: anywhere; }
+.choices details { border-top: 1px solid var(--border); padding: 6px 0; }
+.choices summary { color: #303765; font-weight: 650; cursor: pointer; padding: 5px; }
+.choices summary button { margin-left: 12px; padding: 2px 8px; color: var(--accent); }
+.choices .branch { margin: 4px 0 4px 14px; padding-left: 14px; border-left: 2px solid #e3defc; }
+#edit-feedback { color: var(--accent-dark); }
 .panel { background: white; border: 1px solid var(--border); border-radius: 13px; padding: 18px; min-width: 0; box-shadow: 0 2px 12px #1924400a; }
 .listing-views, .queue-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
-.listing-views { margin-bottom: 16px; padding-block: 12px; }
+.listing-views { padding-top: 14px; }
 .listing-views label { font-weight: 650; }
 .listing-views > a { margin-left: auto; font-size: 12px; }
 .panel > p, .actions, .input-label { margin-top: 10px; }
@@ -46,8 +57,8 @@ input[type="number"] { width: 64px; }
 input[type="checkbox"] { accent-color: var(--accent); }
 textarea { display: block; width: 100%; resize: vertical; }
 .feedback:empty, .choices:empty { display: none; }
-.feedback { font-size: 12px; }
-.choices { margin-top: 10px; max-height: 215px; overflow: auto; }
+.feedback { font-size: 12px; margin-top: 8px; }
+.choices { margin-top: 10px; max-height: 300px; overflow: auto; }
 .choices label { display: flex; gap: 8px; align-items: baseline; padding: 4px 2px; overflow-wrap: anywhere; }
 .choices label + label { border-top: 1px solid #edf0f3; }
 .status { padding: 8px 10px; background: #efedfd; border-radius: 7px; margin-top: 12px; overflow-wrap: anywhere; }
@@ -62,9 +73,21 @@ td:nth-child(2) { min-width: 150px; }
 .entry-kind { margin-right: 8px; font-size: 12px; color: var(--muted); }
 .entry-message { display: block; font-size: 12px; color: var(--muted); }
 .empty { text-align: center; color: var(--muted); }
+#completion { width: 100%; height: 8px; accent-color: var(--accent); margin-top: 14px; }
+#find-entry { font: inherit; padding: 8px 12px; width: min(310px,100%); border: 1px solid var(--border); border-radius: 7px; }
+tr[data-state="running"] { background: #f4f2ff; }
+tr[data-state="paused"] { background: #fff7eb; }
+td:last-child { white-space: nowrap; }
+button[data-retry] { margin-right: 6px; color: var(--accent); }
 :focus-visible { outline: 2px solid #776aec; outline-offset: 3px; }
 
 @media (max-width: 760px) {
-  .sources { grid-template-columns: 1fr; }
+  #source-tabs button { padding: 7px; font-size: 13px; }
 }
 [hidden] { display: none !important; }
+
+#remove-selected { margin-left: auto; color: #a52932; border-color: #ebc7cb; }
+#remove-selected:hover:not(:disabled) { background: #fff1f2; }
+#select-visible, input[data-select-entry] { margin: 0 10px 0 0; vertical-align: middle; width: 16px; height: 16px; }
+#entries tr:has(input[data-select-entry]:checked) { background: #efedff; }
+th { white-space: nowrap; }

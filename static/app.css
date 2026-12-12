@@ -707,6 +707,19 @@ code { background: var(--accent-soft); color: var(--accent); border-radius: 4px;
 .form-error { margin-top: 8px; color: var(--bad); font-size: 13px; }
 .toast { position: fixed; right: 22px; bottom: 22px; z-index: 10; max-width: min(450px, calc(100% - 44px)); border-radius: 9px; padding: 10px 14px; background: var(--sidebar); color: #fff; box-shadow: 0 6px 22px #17254533; }
 
+@media (min-width: 1440px) {
+  #product-cards { grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 8px; }
+  #product-cards .card-content { padding: 7px 8px; }
+  #product-cards .product-title { font-size: 12px; }
+  #product-cards .card-price-line { font-size: 12px; margin-top: 3px; }
+  #product-cards .price { font-size: 16px; letter-spacing: -.3px; }
+  #product-cards .card-sales { margin: 3px 0; font-size: 11px; }
+  #product-cards .product-main-actions { padding-top: 2px; }
+  #product-cards .image-overlay { inset: 5px 5px auto; }
+}
+@media (min-width: 1750px) {
+  #product-cards { grid-template-columns: repeat(10, minmax(0, 1fr)); }
+}
 @media (min-width: 900px) {
   .products-table :is(th, td):first-child { position: sticky; left: 0; z-index: 1; box-shadow: 1px 0 var(--border); }
   .products-table th:first-child { z-index: 3; }

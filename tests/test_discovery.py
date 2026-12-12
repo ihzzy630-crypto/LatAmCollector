@@ -295,6 +295,9 @@ class DiscoveryTests(TestCase):
             )
         params = {"compact": True, "listing_periods": "2026,2025-06", "sort_by": "newest"}
         data = self.client.get("/api/products", params=params).json()
+        facets = self.client.get("/api/products", params={**params, "facets_only": True}).json()
+        self.assertEqual(facets, {key: data[key] for key in
+                         ("category_groups", "category_counts", "listing_months", "collection_paths")})
         self.assertEqual([row["item_id"] for row in data["items"]], ["1", "2"])
         self.assertEqual([row["month"] for row in data["listing_months"]], ["2026-05", "2025-06", "2025-05", None])
         self.assertNotIn("raw_json", data["items"][1])

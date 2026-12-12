@@ -77,11 +77,17 @@ def _trim_cache(root: Path) -> None:
 
 def thumbnail(url: str, size: int) -> bytes:
     global _next_cleanup
-    if size not in (160, 480) or not supported_url(url):
+    if size not in (160, 224, 320, 480) or not supported_url(url):
         raise ValueError("Unsupported thumbnail request")
     root = database.DB_PATH.parent / "image_cache"
     key = cache_key(url, size)
     path = root / (key + ".webp")
+    # A complete file is published by atomic replacement. Hits need no lock
+    # and must not queue behind unrelated CDN downloads on the same stripe.
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        pass
     with _locks[int(key[:8], 16) % len(_locks)]:
         try:
             return path.read_bytes()
@@ -91,11 +97,20 @@ def thumbnail(url: str, size: int) -> bytes:
             raise TimeoutError("Image downloads are busy")
         try:
             parsed = urlparse(url)
-            source = url
-            if parsed.hostname.endswith(".susercontent.com") and parsed.path.startswith("/file/"):
-                resized = parsed._replace(path=parsed.path.split("@", 1)[0] + f"@resize_w{size}_nl").geturl()
-                content = download(resized)
-            else:
+            # Reuse thumbnails from earlier installations without another CDN request.
+            content = None
+            for larger in (224, 320, 480):
+                if larger <= size:
+                    continue
+                try:
+                    content = (root / (cache_key(url, larger) + ".webp")).read_bytes()
+                    break
+                except FileNotFoundError:
+                    pass
+            if content is None:
+                source = url
+                if parsed.hostname.endswith(".susercontent.com") and parsed.path.startswith("/file/"):
+                    source = parsed._replace(path=parsed.path.split("@", 1)[0] + f"@resize_w{size}_nl").geturl()
                 content = download(source)
             from PIL import Image, ImageOps
 
@@ -107,7 +122,10 @@ def thumbnail(url: str, size: int) -> bytes:
                     image.thumbnail((size, size), Image.Resampling.LANCZOS)
                     image = image.convert("RGBA" if "A" in image.getbands() else "RGB")
                     output = io.BytesIO()
-                    image.save(output, "WEBP", quality=82, method=4)
+                    if size == 160:
+                        image.save(output, "WEBP", quality=65, method=2)
+                    else:
+                        image.save(output, "WEBP", quality=82, method=4)
             except Image.DecompressionBombError as error:
                 raise ValueError("Image dimensions exceed the thumbnail limit") from error
             result = output.getvalue()

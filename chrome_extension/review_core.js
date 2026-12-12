@@ -159,6 +159,6 @@
   }
 
   const core = { LOCAL_ORIGIN, productPage, sameProduct, reviewListResponse, pageIssue, visible, findSection, findEntry, emptyReviews, pagination };
-  if (typeof module === "object" && module.exports) module.exports = core;
-  else globalThis.LatAmReviews = core;
+  if (typeof document !== "undefined" || typeof module === "undefined") globalThis.LatAmReviews = core;
+  else if (module?.exports) module.exports = core;
 })();

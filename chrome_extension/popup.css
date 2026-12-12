@@ -61,3 +61,6 @@ input { width: 78px; border: 1px solid var(--border); border-radius: 6px; paddin
 .counts span { display: block; color: var(--muted); font-size: 11px; }
 .counts b { font-size: 17px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .popup-links { display: grid; gap: 7px; margin-top: 8px; }
+#queue-summary { display: block; font-size: 11px; color: var(--accent); }
+#queue-summary[data-state="paused"] { color: #98520c; }
+#queue:has(#queue-summary:not([hidden])) { height: auto; padding: 5px; }

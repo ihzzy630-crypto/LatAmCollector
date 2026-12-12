@@ -179,3 +179,71 @@ test("Pausing between entries preserves the last finished entry", async () => {
   assert.equal(state.entries[0].status, "done");
   assert.equal(state.entries[1].status, "queued");
 });
+
+test("Each category finishes popular, latest and sales before advancing", async () => {
+  const dresses = listingEntry(childUrl + "?minPrice=32");
+  const entries = discoveryEntries([dresses, dresses, keywordEntry("tops")], "all");
+  assert.equal(entries.length, 6);
+  const order = [];
+  const state = makeState(...entries);
+  await runQueue(state, {
+    save: async () => {},
+    arrive: async entry => order.push(entry.key),
+    read: async () => makeReceipt("same", "same-products"),
+    next: async () => false,
+    addChildren: async () => {}
+  }, new AbortController().signal);
+  assert.deepEqual(order.slice(0, 3), [dresses.key, dresses.scope + "?sortBy=ctime&minPrice=32",
+    dresses.scope + "?sortBy=sales&minPrice=32"]);
+  assert.equal(order[3], "search:tops");
+  assert.equal(listingReceipt(HOME + "api/v4/search/search_items?by=ctime", entries[2].url, {items: []}), null);
+  assert.equal(discoveryEntries(entries, "sales").length, 2);
+});
+
+test("Backfill preserves finished totals and resumes the interrupted task first", () => {
+  const state = makeState(listingEntry(rootUrl), listingEntry(childUrl));
+  Object.assign(state.entries[0], {status: "done", skipped: 316, pages: ["a","b"]});
+  state.entries[1].status = "paused";
+  state.currentKey = state.entries[1].key;
+  assert.equal(globalThis.LatAmQueue.completeSorts(state), 4);
+  assert.equal(globalThis.LatAmQueue.completeSorts(state), 0);
+  assert.equal(state.entries[0].skipped, 316);
+  assert.equal(state.entries[0].pages.length, 2);
+  assert.equal(state.entries.find(item => item.status !== "done").key, state.currentKey);
+  assert.equal(new Set(state.entries.map(item => item.key)).size, 6);
+});
+
+test("A loading Top Sales tab accepts only its fresh saved receipt and respects blocks", async () => {
+  const fs = require("node:fs");
+  const vm = require("node:vm");
+  const code = fs.readFileSync(require.resolve("../chrome_extension/queue.js"), "utf8");
+  const entry = listingEntry(rootUrl + "?sortBy=sales&order=desc");
+  const worker = { id: 7, url: entry.url, status: "loading" };
+  const status = { platform: "shopee", status: "ready" };
+  const receipt = { id: "new", listingKey: entry.key, phase: "saved", count: 60 };
+  const replies = [{ ...receipt, id: "old" }, { ...receipt, listingKey: "other" }, receipt];
+  const context = {
+    core: globalThis.LatAmQueue, currentMode: false, Date,
+    chrome: { tabs: { get: async () => worker } },
+    workerTab: async () => worker, verifyLocal: async () => {}, setRefreshTarget: async () => {},
+    sleep: async () => {}, save: async () => {},
+    messageTab: async () => ({ status, key: entry.key, receipt: replies.shift() })
+  };
+  vm.runInNewContext(code.slice(code.indexOf("function runIO("), code.indexOf("for (const [index, [group, words]]")), context);
+  const io = context.runIO(new AbortController().signal);
+  await io.arrive(entry, true, false);
+  assert.equal(await io.read(entry, "old"), receipt);
+  status.status = "blocked";
+  status.message = "verification";
+  await assert.rejects(io.read(entry, ""), /verification/);
+});
+
+test("Verification redirects pause before the bridge responds, including pending navigation", () => {
+  const { checkVerification } = globalThis.LatAmQueue;
+  const verification = HOME + "verify/traffic?next=private";
+  for (const tab of [{ url: verification }, { url: rootUrl, pendingUrl: verification }]) {
+    assert.throws(() => checkVerification(tab), error =>
+      error instanceof QueuePause && error.needsReview && !error.message.includes("private"));
+  }
+  checkVerification({ url: rootUrl + "?next=/verify/traffic" });
+});

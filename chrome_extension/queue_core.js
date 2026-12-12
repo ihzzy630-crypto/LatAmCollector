@@ -32,6 +32,15 @@
     }
   }
 
+  function checkVerification(tab) {
+    for (const address of [tab?.url, tab?.pendingUrl]) {
+      const path = publicShopeeUrl(address)?.pathname;
+      if (path && /^\/(?:risk\/)?(?:captcha|verify|verification|challenge)(?:\/|$)/i.test(path)) {
+        throw new QueuePause("Shopee 已跳转到验证页。请点「查看采集页」，按平台提示处理，回到当前列表后再继续。", true);
+      }
+    }
+  }
+
   function cleanLabel(text) {
     return String(text || "").normalize("NFKC").replace(/\s+/g, " ").trim().slice(0, 120);
   }
@@ -53,7 +62,7 @@
     for (const [name, value] of sort) url.searchParams.set(name, value);
     const newest = sort.get("sortBy") === "ctime";
     // Shopee may add the default descending order when it opens a newest listing.
-    if (newest && sort.get("order") === "desc") sort.delete("order");
+    if ((newest || sort.get("sortBy") === "sales") && sort.get("order") === "desc") sort.delete("order");
     const suffix = sort.size ? "?" + sort.toString() : "";
     if (keyword) {
       const scope = "search:" + keyword.toLocaleLowerCase("pt-BR");
@@ -82,16 +91,50 @@
     const found = new Map();
     for (const entry of entries) {
       if (!entry) continue;
-      if (mode !== "newest") found.set(entry.key, entry);
-      if (mode === "newest" || mode === "both") {
+      const sorts = {
+        all: ["", "ctime", "sales"],
+        both: [null, "ctime"],
+        newest: ["ctime"],
+        sales: ["sales"]
+      }[mode] || [null];
+      for (const sort of sorts) {
         const url = new URL(entry.url);
-        url.searchParams.set("sortBy", "ctime");
-        url.searchParams.set("order", "desc");
-        const recent = listingEntry(url.href, entry.label);
-        if (recent) found.set(recent.key, recent);
+        if (sort === "") {
+          url.searchParams.delete("sortBy");
+          url.searchParams.delete("order");
+        } else if (sort) {
+          url.searchParams.set("sortBy", sort);
+          url.searchParams.set("order", "desc");
+        }
+        const listing = listingEntry(url.href, entry.label);
+        if (listing) found.set(listing.key, { ...listing, discoveryMode: mode });
       }
     }
     return [...found.values()];
+  }
+
+  function completeSorts(state) {
+    const existing = new Set(state.entries.map(item => listingEntry(item.url)?.key || item.key));
+    const expanded = [];
+    let added = 0;
+    for (const item of state.entries) {
+      expanded.push(item);
+      item.discoveryMode = "all";
+      for (const variant of discoveryEntries([item], "all")) {
+        if (existing.has(variant.key)) continue;
+        existing.add(variant.key);
+        expanded.push(queuedEntry(variant));
+        added++;
+      }
+    }
+    // Resume the interrupted listing before visiting any newly inserted variants.
+    const current = expanded.findIndex(item => item.key === state.currentKey);
+    if (current >= 0 && expanded.slice(0, current).some(item => item.status !== "done")) {
+      const firstPending = expanded.findIndex(item => item.status !== "done");
+      expanded.splice(firstPending, 0, ...expanded.splice(current, 1));
+    }
+    state.entries = expanded;
+    return added;
   }
 
   function queuedEntry(entry) {
@@ -128,6 +171,9 @@
     const isRecommend = /\/recommend_v2\/?$/i.test(source.pathname);
     const fromCards = source.pathname === CARD_SOURCE;
     if (!isSearch && !fromCards && !(page.kind === "category" && isRecommend)) return null;
+    const requestedSort = new URL(page.url).searchParams.get("sortBy");
+    const receivedSort = source.searchParams.get("by");
+    if (isSearch && ["ctime", "sales"].includes(requestedSort) && receivedSort && receivedSort !== requestedSort) return null;
     const responseKeyword = cleanLabel(source.searchParams.get("keyword"));
     if (page.kind === "search" && responseKeyword &&
         keywordEntry(responseKeyword)?.scope !== page.scope) return null;
@@ -335,7 +381,7 @@
   }
 
   globalThis.LatAmQueue = {
-    HOME, CURRENT_TASK_PREFIX, REFRESH_TARGET_KEY, CARD_SOURCE, publicShopeeUrl, listingEntry, keywordEntry, discoveryEntries,
-    queuedEntry, currentListingTask, categoryLinks, listingReceipt, listingCards, listingPagination, QueuePause, runQueue
+    HOME, CURRENT_TASK_PREFIX, REFRESH_TARGET_KEY, CARD_SOURCE, publicShopeeUrl, checkVerification, listingEntry, keywordEntry, discoveryEntries,
+    queuedEntry, completeSorts, currentListingTask, categoryLinks, listingReceipt, listingCards, listingPagination, QueuePause, runQueue
   };
 })();
