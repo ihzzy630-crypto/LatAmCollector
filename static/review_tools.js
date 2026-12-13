@@ -1,6 +1,6 @@
 "use strict";
 
-const reviewTools = (() => {
+export const reviewTools = (() => {
   const captureActive = new Set(["opening", "running"]);
   const translationActive = new Set(["queued", "translating"]);
   let product = null;
@@ -162,8 +162,6 @@ const reviewTools = (() => {
       job = null;
       translation = null;
       byId("review-collection").hidden = !id;
-      byId("review-workflow").classList.toggle("scoped", Boolean(id));
-      byId("review-keyword-scope").textContent = id ? "当前商品 · 已入库评论" : "全部已入库评论";
       byId("review-keywords").innerHTML = '<p class="muted small">正在统计关键词…</p>';
       byId("review-start").disabled = true;
       byId("review-stop").hidden = true;

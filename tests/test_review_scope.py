@@ -59,6 +59,27 @@ class ReviewScopeTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/review-products", params={"q": "missing"}).json()["total"], 0)
         self.assertEqual(self.client.get("/api/review-products", params={"page": 999}).json()["page"], 1)
 
+    def test_review_picker_preserves_order_across_pages_with_and_without_reviews(self):
+        with database.connect() as db:
+            db.executemany(
+                "INSERT INTO products(id,platform,shop_id,item_id,title) VALUES(?, 'shopee','test',?,'Sample')",
+                [(n, str(n)) for n in range(4, 74)],
+            )
+            db.executemany(
+                "INSERT INTO reviews(review_id,platform,shop_id,item_id) VALUES(?, 'shopee','test',?)",
+                [(str(n), str(n)) for n in range(4, 35)],
+            )
+        pages = [self.client.get("/api/review-products", params={"page": p}).json() for p in (1, 2, 3)]
+        items = [item for page in pages for item in page["items"]]
+        self.assertEqual([item["id"] for item in items], [1, *range(34, 1, -1), *range(73, 34, -1)])
+        self.assertEqual([item["local_review_count"] for item in items], [3] + [1] * 33 + [0] * 39)
+        self.assertTrue(all(page["total"] == 73 and page["pages"] == 3 for page in pages))
+
+    def test_review_total_includes_undated_and_older_reviews(self):
+        stats = self.client.get("/api/stats").json()
+        self.assertEqual(stats["reviews"], 3)
+        self.assertEqual(stats["review_total"], 5)
+
     def test_charts_and_list_apply_the_same_filters_and_legacy_year_defaults(self):
         params = {"product_id": 1, "sentiment": "positive", "topic": "质量做工", "has_media": "1"}
         for route in ("/api/reviews", "/api/review-insights"):

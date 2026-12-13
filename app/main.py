@@ -44,7 +44,7 @@ from .review_capture import reconcile_review_identity, review_target
 PLATFORM_HOST = "127.0.0.1"
 PLATFORM_PORT = 8765
 PLATFORM_URL = f"http://{PLATFORM_HOST}:{PLATFORM_PORT}"
-APP_VERSION = "0.10.16"
+APP_VERSION = "0.10.25"
 
 
 def resource_path(relative: str) -> Path:
@@ -123,6 +123,7 @@ def home():
 def stats():
     with connect() as db:
         product_count = db.execute("SELECT COUNT(*) FROM products").fetchone()[0]
+        review_total = db.execute("SELECT COUNT(*) FROM reviews").fetchone()[0]
         review_count = db.execute(
             """SELECT COUNT(*) FROM reviews
                WHERE CAST(substr(review_time,1,4) AS INTEGER) BETWEEN 2025 AND 2026"""
@@ -139,6 +140,7 @@ def stats():
     return {
         "products": product_count,
         "reviews": review_count,
+        "review_total": review_total,
         "qualified": qualified,
         "tasks": task_count,
         "favorites": favorites,
@@ -344,6 +346,7 @@ def products(
     include_facets: bool = True,
     include_collection_paths: bool = True,
     facets_only: bool = False,
+    include_listing_months: bool = True,
 ):
     page = max(page, 1)
     page_size = min(max(page_size, 1), 200)
@@ -385,15 +388,16 @@ def products(
         if include_facets or facets_only:
             if include_collection_paths:
                 paths = collection_facets(db, catalog, collection_where, collection_values)
-            listings = db.execute(
-                f"""SELECT substr(listing_time(created_at), 1, 7) AS month, COUNT(*) AS count
-                    FROM {catalog} WHERE {listing_where} GROUP BY month ORDER BY month DESC""",
-                listing_values,
-            )
             facets = {
                 "category_groups": CATEGORY_GROUPS, "category_counts": category_counts(db, facet_where, facet_values, catalog),
-                "listing_months": [dict(row) for row in listings],
             }
+            if include_listing_months:
+                listings = db.execute(
+                    f"""SELECT substr(listing_time(created_at), 1, 7) AS month, COUNT(*) AS count
+                        FROM {catalog} WHERE {listing_where} GROUP BY month ORDER BY month DESC""",
+                    listing_values,
+                )
+                facets["listing_months"] = [dict(row) for row in listings]
             if include_collection_paths:
                 facets["collection_paths"] = paths
             if facets_only:
@@ -433,15 +437,17 @@ def product_trend(product_id: int):
 
 
 @app.get("/api/product-options")
-def product_options(platform: str = ""):
+def product_options(platform: str = "", locations_only: bool = False):
     where, values = product_query({"platform": platform})
     with connect() as db:
-        counts = category_counts(db, where, values)
         locations = [row[0] for row in db.execute(
             f"""SELECT DISTINCT shop_location FROM products
                 WHERE {where} AND shop_location IS NOT NULL AND shop_location<>''
                 ORDER BY shop_location LIMIT 100""", values,
         )]
+        if locations_only:
+            return {"locations": locations}
+        counts = category_counts(db, where, values)
         platforms = [row[0] for row in db.execute("SELECT DISTINCT platform FROM products ORDER BY platform").fetchall()]
     return {
         "categories": [category for category in CATEGORIES if category in counts],
@@ -636,29 +642,36 @@ def review_query(
 def review_products(page: int = 1, q: str = ""):
     page_size = 30
     query = q.strip()
-    where = "p.title LIKE ? OR p.shop_name LIKE ?" if query else "1=1"
+    where = " WHERE p.title LIKE ? OR p.shop_name LIKE ?" if query else ""
     values = [f"%{query}%"] * 2 if query else []
     with connect() as db:
         db.execute("BEGIN")
         total = db.execute(
-            "SELECT COUNT(*) FROM products p WHERE " + where, values,
+            "SELECT COUNT(*) FROM products p" + where, values,
         ).fetchone()[0]
         pages = max(1, (total + page_size - 1) // page_size)
         page = max(1, min(page, pages))
-        items = db.execute(
-            f"""SELECT p.id, p.title, p.platform, p.image_url, selected.local_review_count
-                FROM (
-                    SELECT p.id, COALESCE(r.count, 0) AS local_review_count
-                    FROM products p LEFT JOIN (
-                        SELECT platform, shop_id, item_id, COUNT(*) AS count FROM reviews
-                        GROUP BY platform, shop_id, item_id
-                    ) r ON r.platform=p.platform AND r.shop_id=p.shop_id AND r.item_id=p.item_id
-                    WHERE {where}
-                    ORDER BY local_review_count DESC, p.id DESC LIMIT ? OFFSET ?
-                ) selected JOIN products p ON p.id=selected.id
-                ORDER BY selected.local_review_count DESC, p.id DESC""",
-            values + [page_size, (page - 1) * page_size],
-        ).fetchall()
+        offset = (page - 1) * page_size
+        # Reviewed products sort first. For the unfiltered picker we can usually fill a page
+        # from just those identities. Include zero-review products at and beyond the boundary.
+        joins = ("LEFT JOIN",) if query else ("JOIN", "LEFT JOIN")
+        for join in joins:
+            items = db.execute(
+                f"""SELECT p.id, p.title, p.platform, p.image_url, selected.local_review_count
+                    FROM (
+                        SELECT p.id, COALESCE(r.count, 0) AS local_review_count
+                        FROM products p {join} (
+                            SELECT platform, shop_id, item_id, COUNT(*) AS count FROM reviews
+                            GROUP BY platform, shop_id, item_id
+                        ) r ON r.platform=p.platform AND r.shop_id=p.shop_id AND r.item_id=p.item_id
+                        {where}
+                        ORDER BY local_review_count DESC, p.id DESC LIMIT ? OFFSET ?
+                    ) selected JOIN products p ON p.id=selected.id
+                    ORDER BY selected.local_review_count DESC, p.id DESC""",
+                values + [page_size, offset],
+            ).fetchall()
+            if len(items) == min(page_size, total - offset):
+                break
     return {"items": [dict(item) for item in items], "page": page, "pages": pages, "total": total}
 
 
@@ -1050,7 +1063,7 @@ def capture_status():
 
 
 @app.get("/api/analytics")
-def analytics():
+def analytics(compact: bool = False):
     with connect() as db:
         categories = [dict(row) for row in db.execute(
             """SELECT category, COUNT(*) product_count,
@@ -1065,8 +1078,10 @@ def analytics():
                  SUM(CASE WHEN monthly_sold<=0 THEN 1 ELSE 0 END) missing_count
                FROM products"""
         ).fetchone())
-        movers = [enrich_product(dict(row)) for row in db.execute(
-            """SELECT * FROM products
+        fields = ("id, title, image_url, product_url, monthly_sold, monthly_sold_delta, "
+                  "historical_sold_delta, price_delta, last_changed_at, imported_at") if compact else "*"
+        movers = [dict(row) if compact else enrich_product(dict(row)) for row in db.execute(
+            f"""SELECT {fields} FROM products
                WHERE monthly_sold_delta<>0 OR historical_sold_delta<>0 OR price_delta<>0
                ORDER BY last_changed_at DESC, ABS(monthly_sold_delta) DESC, ABS(historical_sold_delta) DESC LIMIT 8"""
         ).fetchall()]

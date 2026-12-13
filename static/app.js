@@ -1,7 +1,8 @@
 "use strict";
 
 const byId = id => document.getElementById(id);
-const number = value => Number(value || 0).toLocaleString("zh-CN");
+const quantity = new Intl.NumberFormat("zh-CN");
+const number = value => quantity.format(Number(value || 0));
 const platformName = value => ({ shopee: "Shopee", shein: "SHEIN", mercadolivre: "Mercado Livre" })[value] || value;
 const money = value => Number(value) > 0 ? "R$ " + Number(value).toFixed(2) : "—";
 const shortDate = value => value ? String(value).slice(0, 10) : "—";
@@ -12,13 +13,8 @@ const priceDateTime = new Intl.DateTimeFormat("zh-CN", {
 const escapeCharacters = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 const escapeHtml = value => String(value ?? "").replace(/[&<>"']/g, char => escapeCharacters[char]);
 const titles = {
-  dashboard: "经营仪表盘", products: "选品雷达", reviews: "评论洞察", tasks: "任务中心",
+  dashboard: "经营概览", products: "选品雷达", reviews: "评论洞察", tasks: "任务中心",
   sources: "采集助手", import: "数据导入", exports: "导出中心", logs: "运行日志"
-};
-const subtitles = {
-  products: "Shopee 与 SHEIN 商品库",
-  reviews: "本地已入库评论",
-  sources: "巴西站采集助手"
 };
 const categorySource = { platform: "平台品类", title: "按商品标题分类", legacy: "历史品类", manual: "手动分类", unknown: "待整理" };
 const listingSources = { category: "分类采集", search: "关键词搜索", newest: "最新上架排序", browse: "浏览识别" };
@@ -32,13 +28,15 @@ const discoveryViews = {
 const priceSources = { card: "网页标价", detail: "商品详情", list: "商品列表", import: "数据导入" };
 
 const products = {
-  page: 1, pages: 1, items: [], request: 0, categoryGroups: [], entry: "", discovery: "",
+  page: 1, pages: 1, items: [], request: 0, categoryGroups: [], entry: null, discovery: "",
   pageSize: 50, facetKey: "", controller: null,
-  listingGroups: [], listingPeriods: new Set(), pendingPeriods: new Set(),
+  listingGroups: null, listingPeriods: new Set(), pendingPeriods: new Set(),
   view: "cards"
 };
 const reviews = { page: 1, pages: 1, scope: "", request: 0, keyword: null };
 let currentPage = "dashboard";
+let reviewTools;
+let locationsRequest;
 let lastCapture = null;
 let editingProduct = null;
 let priceHistoryRequest = 0;
@@ -96,14 +94,30 @@ function emptyState(message, details = "", action = "") {
   return `<div class="empty"><strong>${escapeHtml(message)}</strong>${details ? `<p>${escapeHtml(details)}</p>` : ""}${action}</div>`;
 }
 
+// Only mount image URLs near the viewport. Disconnect the previous list on a redraw.
+const thumbnails = "IntersectionObserver" in window ? new IntersectionObserver(entries => {
+  for (const { target, isIntersecting } of entries) {
+    if (!isIntersecting || !target.isConnected || !target.dataset.src) continue;
+    thumbnails.unobserve(target);
+    target.src = target.dataset.src;
+    delete target.dataset.src;
+  }
+}, { rootMargin: "200px 0px" }) : null;
+
+function observeImages(container) {
+  if (!thumbnails) return;
+  thumbnails.disconnect();
+  container.querySelectorAll("img[data-src]").forEach(image => thumbnails.observe(image));
+}
+
 function productImage(product, classes = "", target = webUrl(product.product_url), priority = false) {
   const src = webUrl(product.image_url);
-  const imageSize = window.matchMedia("(min-width: 1440px)").matches ? 160 : 320;
-  const size = classes.includes("thumb") ? 160 : imageSize;
-  // Use one cacheable image URL across cards, rows and review pages.
-  const thumbnail = product.id ? `/api/products/${product.id}/image?size=${imageSize}&v=${encodeURIComponent(src)}` : src;
-  const image = src ? `<img src="${escapeHtml(thumbnail)}" alt="" width="${size}" height="${size}"
-      loading="${priority ? "eager" : "lazy"}" fetchpriority="${priority ? "high" : "auto"}" decoding="async" referrerpolicy="no-referrer">` : "";
+  const thumb = classes.includes("thumb");
+  const size = thumb || window.devicePixelRatio <= 1 ? 160 : 320;
+  const thumbnail = product.id ? `/api/products/${product.id}/image?size=${size}&v=${encodeURIComponent(src)}` : src;
+  const defer = !priority && thumbnails && !classes.includes("context-thumb");
+  const image = src ? `<img ${defer ? "data-src" : "src"}="${escapeHtml(thumbnail)}" alt="" width="${size}" height="${size}"
+      loading="${defer || priority ? "eager" : "lazy"}" fetchpriority="${priority ? "high" : "auto"}" decoding="async" referrerpolicy="no-referrer">` : "";
   const fallback = `<span class="image-fallback"${src ? " hidden" : ""}>${src ? "图片不可用" : "暂无图片"}</span>`;
   return target
     ? `<a class="product-image ${classes}" href="${escapeHtml(target)}" target="_blank" rel="noreferrer" aria-label="打开原商品 ${escapeHtml(product.title)}">${image}${fallback}</a>`
@@ -147,9 +161,7 @@ function priceChange(value) {
 
 function updateSubtitle() {
   const element = byId("page-subtitle");
-  const subtitle = currentPage === "dashboard"
-    ? (lastCapture ? `最近采集 · ${localTimestamp(lastCapture)}` : "等待首次采集")
-    : subtitles[currentPage];
+  const subtitle = currentPage === "dashboard" && lastCapture ? `最近采集 · ${localTimestamp(lastCapture)}` : "";
   element.textContent = subtitle || "";
   element.hidden = !subtitle;
 }
@@ -180,7 +192,7 @@ async function loadStats() {
 
 async function loadAnalytics() {
   try {
-    const data = await api("/api/analytics");
+    const data = await api("/api/analytics?compact=true");
     const categories = data.categories.filter(category => category.monthly_sales > 0);
     const maxSales = Math.max(0, ...categories.map(category => category.monthly_sales));
     byId("category-bars").innerHTML = categories.length
@@ -202,7 +214,7 @@ async function loadAnalytics() {
       <div class="quality-rows">${quality.map(([kind, label, value]) => `<div class="quality-row"><span class="quality-dot quality-${kind}" aria-hidden="true"></span><span>${label}</span><strong>${number(value)}</strong></div>`).join("")}</div>
       <p class="muted small">估算值取「1千+」等公开档位的下限。</p>`;
     byId("mover-rows").innerHTML = data.movers.map(product => `<tr>
-      <td><div class="table-product">${productImage(product, "thumb")}<b class="product-title" title="${escapeHtml(product.title)}">${escapeHtml(product.title)}</b></div></td>
+      <td><div class="table-product">${productImage(product, "thumb", webUrl(product.product_url), true)}<b class="product-title" title="${escapeHtml(product.title)}">${escapeHtml(product.title)}</b></div></td>
       <td class="tabular">${product.monthly_sold > 0 ? number(product.monthly_sold) : "—"}</td>
       <td>${delta(product.monthly_sold_delta)}</td><td>${delta(product.historical_sold_delta)}</td>
       <td>${priceChange(product.price_delta)}</td><td class="muted small">${escapeHtml(localTimestamp(product.last_changed_at || product.imported_at))}</td>
@@ -210,14 +222,18 @@ async function loadAnalytics() {
   } catch (error) { toast(error.message); }
 }
 
-async function loadOptions() {
-  try {
-    const data = await api("/api/product-options");
+function loadLocations() {
+  if (locationsRequest) return locationsRequest;
+  locationsRequest = api("/api/product-options?locations_only=true").then(({ locations }) => {
     const region = byId("location");
     const selected = region.value;
-    region.replaceChildren(new Option("全部地区", ""), ...data.locations.map(name => new Option(name, name)));
-    region.value = data.locations.includes(selected) ? selected : "";
-  } catch (error) { toast(error.message); }
+    region.replaceChildren(new Option("全部地区", ""), ...locations.map(name => new Option(name, name)));
+    region.value = locations.includes(selected) ? selected : "";
+  }).catch(error => {
+    locationsRequest = null;
+    toast(error.message);
+  });
+  return locationsRequest;
 }
 
 function fillCategorySelect(select, selected, counts) {
@@ -239,7 +255,7 @@ function fillCategorySelect(select, selected, counts) {
 }
 
 function updateSalesLabel() {
-  byId("min-sales-label").textContent = byId("sales-metric").value === "historical" ? "最低累计销量" : "最低月销量";
+  byId("min-sales-label").textContent = byId("sales-metric").value === "historical" ? "最低累计销量" : "最低月销";
 }
 
 function applyPlatformPreset() {
@@ -275,6 +291,7 @@ function productParams(page) {
 
 function resetProductFilters({ defaults = false } = {}) {
   byId("product-filter").reset();
+  byId("favorite").value = "";
   products.listingPeriods.clear();
   products.pendingPeriods.clear();
   if (!defaults) {
@@ -346,7 +363,6 @@ function renderProductFilterSummary(params) {
     ["listing-periods", "上架", dateFilter], ["min-rating", "评分 ≥", params.get("min_rating")],
     ["min-reviews", "评论 ≥", params.get("min_reviews")], ["location", "地区", params.get("location")],
     ["sales-quality", "口径", ({ exact: "精确值", estimated: "估算档位" })[params.get("sales_quality")]],
-    ["favorite", "", params.get("favorite") === "1" ? "只看收藏" : ""],
     ["image-state", "", ({ with: "有图", missing: "缺图" })[params.get("image_state")]],
     ["collection-status", "", collectionLabels[params.get("collection_status")]]
   ];
@@ -381,6 +397,11 @@ function removeProductFilter(field) {
 
 function renderListingPeriods() {
   const container = byId("listing-period-options");
+  if (byId("listing-periods").hidden) return;
+  if (!products.listingGroups) {
+    container.textContent = "正在读取上架时间…";
+    return;
+  }
   const active = document.activeElement?.dataset.listingPeriod;
   const pending = products.pendingPeriods;
   const counts = new Map(products.listingGroups.map(({ month, count }) => [month || "unknown", count]));
@@ -404,7 +425,6 @@ function renderListingPeriods() {
     </div></fieldset>`;
   }).join("") + (counts.has("unknown") ? `<div class="listing-months">${option("unknown", "时间未知", counts.get("unknown"))}</div>` : "");
   if (!container.childElementCount) container.innerHTML = '<span class="muted small">当前筛选范围内暂无上架时间记录。</span>';
-  byId("listing-period-summary").textContent = products.listingPeriods.size ? `· ${products.listingPeriods.size} 项` : "";
   if (active) [...container.querySelectorAll("input")].find(input => input.dataset.listingPeriod === active)
     ?.focus({ preventScroll: true });
 }
@@ -549,27 +569,25 @@ function drawProductTrend(canvas, trend) {
 }
 
 function productCard(product, index) {
-  const firstRow = window.matchMedia("(min-width: 1750px)").matches ? 10 : 1;
   const shop = escapeHtml(product.shop_name || "店铺未知");
+  const date = product.listed_at_brazil;
+  const dateText = date ? `<time datetime="${escapeHtml(date)}" title="${escapeHtml(listingLabel(product))} · 巴西利亚时间">${escapeHtml(shortDate(date))} 上架</time>` : "";
   return `<article class="panel product-card">
-    <div class="image-stage">
-      ${productImage(product, "", webUrl(product.product_url), index < firstRow)}
-      <div class="image-overlay">${platformTag(product.platform)}${favoriteButton(product)}</div>
-    </div>
+    ${productImage(product, "", webUrl(product.product_url), index < 4)}
     <div class="card-content">
       ${productTitle(product, true)}
-      <p class="shop-line" title="${shop}">${shop}</p>
+      <div class="card-meta">${platformTag(product.platform)}<span class="shop-line" title="${shop}">${shop}</span></div>
       <div class="card-price-line"><strong class="price">${money(product.price)}</strong>${platformRating(product)}</div>
       <div class="card-sales">
-        <div><small>月销量</small>${salesMarkup(product, "monthly")}</div>
-        <div><small>累计销量</small>${salesMarkup(product, "historical")}</div>
+        <div>月销 ${salesMarkup(product, "monthly")}</div>
+        <div>累计 ${salesMarkup(product, "historical")}</div>
       </div>
-      ${product.listed_at_brazil ? `<small class="card-date muted"><time datetime="${escapeHtml(product.listed_at_brazil)}" title="${escapeHtml(listingLabel(product))} · 巴西利亚时间">
-        ${escapeHtml(shortDate(product.listed_at_brazil))}</time> 上架</small>` : ""}
+      ${dateText ? `<div class="card-date muted">${dateText}</div>` : ""}
       ${products.discovery === "growth" ? `<div class="card-growth">近 7 天 ${growthEvidence(product)}</div>` : ""}
       <div class="product-main-actions">
-        <a class="text-link small" href="${escapeHtml(productReviewLink(product.id))}" data-route>查看评论</a>
+        <a class="text-link" href="${escapeHtml(productReviewLink(product.id))}" data-route>查看评论</a>
         <button type="button" class="text-button" data-product="${product.id}" data-product-action="details">详情</button>
+        ${favoriteButton(product)}
       </div>
     </div>
   </article>`;
@@ -636,6 +654,7 @@ function renderProducts() {
   byId("product-table").hidden = !showTable;
   byId("product-cards").innerHTML = showCards ? products.items.map(productCard).join("") : "";
   byId("product-rows").innerHTML = showTable ? products.items.map(product => productRow(product, products.metric)).join("") : "";
+  if (currentPage === "products") observeImages(byId(showCards ? "product-cards" : "product-rows"));
   document.querySelectorAll("[data-view]").forEach(button => {
     button.setAttribute("aria-pressed", String(button.dataset.view === products.view));
   });
@@ -644,13 +663,14 @@ function renderProducts() {
 function focusFirstProduct() {
   const cards = products.view === "cards";
   const list = byId(cards ? "product-cards" : "product-table");
+  if (!cards) list.scrollTop = 0;
   const first = list.querySelector(cards ? ".product-card" : "tbody tr");
   if (!first) return;
   first.tabIndex = -1;
   first.focus({ preventScroll: true });
   const header = document.querySelector(".workspace-bar");
   const offset = getComputedStyle(header).position === "sticky" ? header.getBoundingClientRect().height : 0;
-  const top = window.scrollY + list.getBoundingClientRect().top - offset - 12;
+  const top = window.scrollY + byId("products").querySelector(".results-toolbar").getBoundingClientRect().top - offset - 10;
   window.scrollTo({ top, behavior: "instant" });
 }
 
@@ -663,6 +683,14 @@ function updatePager(prefix, data) {
   const from = (data.page - 1) * data.page_size + 1;
   const to = Math.min(data.page * data.page_size, data.total);
   byId(prefix + "-range").textContent = `显示 ${number(from)}–${number(to)} 条`;
+  if (prefix === "product") {
+    byId("page-jump").hidden = pages <= 1;
+    byId("jump-page").max = pages;
+    byId("jump-page").value = data.page;
+    byId("jump-total").textContent = `/ ${number(pages)}`;
+    byId("jump-prev").disabled = data.page <= 1;
+    byId("jump-next").disabled = data.page >= pages;
+  }
   return pages;
 }
 
@@ -681,11 +709,15 @@ async function loadProducts(page = 1, { focusFirst = false, reuseFacets = false 
     products.facetController?.abort();
     products.facetController = null;
     products.facetKey = "";
+    products.listingGroups = null;
+    products.facetFilter = null;
+    renderListingPeriods();
   }
   params.set("include_facets", "false");
   try {
     const data = await api("/api/products?" + params, { signal: controller.signal });
     if (request !== products.request) return;
+    if (products.page !== data.page) byId("product-table").scrollTop = 0;
     products.page = data.page;
     products.pages = updatePager("product", data);
     products.items = data.items;
@@ -711,6 +743,7 @@ async function loadProducts(page = 1, { focusFirst = false, reuseFacets = false 
     products.items = [];
     renderProducts();
     byId("product-pager").hidden = true;
+    byId("page-jump").hidden = true;
     byId("product-empty").hidden = false;
     byId("product-empty").innerHTML = emptyState(error.message, "可以点击页面右上角重新读取。");
   }
@@ -720,18 +753,22 @@ async function loadProductFacets(filter, key) {
   const controller = new AbortController();
   products.facetController = controller;
   products.facetKey = key;
+  products.facetFilter = new URLSearchParams(filter);
   filter.set("facets_only", "true");
+  const withMonths = !byId("listing-periods").hidden;
+  filter.set("include_listing_months", String(withMonths));
   try {
     const data = await api("/api/products?" + filter, { signal: controller.signal });
     if (products.facetController !== controller) return;
     products.categoryGroups = data.category_groups;
     const category = byId("category");
     fillCategorySelect(category, category.value, data.category_counts);
-    products.listingGroups = data.listing_months;
+    if (withMonths) products.listingGroups = data.listing_months;
     renderListingPeriods();
   } catch (error) {
     if (controller.signal.aborted) return;
     products.facetKey = "";
+    if (withMonths) byId("listing-period-options").textContent = "无法读取上架时间，请重新展开或刷新";
     toast("筛选统计读取失败，可刷新重试。");
   }
 }
@@ -739,8 +776,24 @@ async function loadProductFacets(filter, key) {
 async function toggleFavorite(button, product) {
   button.disabled = true;
   try {
-    await api("/api/products/" + product.id, jsonOptions("PATCH", { is_favorite: !product.is_favorite }));
-    await Promise.all([loadProducts(products.page), loadStats()]);
+    const selected = !product.is_favorite;
+    await api("/api/products/" + product.id, jsonOptions("PATCH", { is_favorite: selected }));
+    if (currentPage !== "products") return;
+    const current = products.items.find(item => item.id === product.id);
+    if (!current) return;
+    current.is_favorite = selected;
+    if (!selected && byId("favorite").value === "1") {
+      await loadProducts(products.page);
+      return;
+    }
+    // Preserve the grid, scroll position, focus and already decoded images.
+    const star = document.querySelector(`[data-product="${product.id}"][data-product-action="favorite"]`);
+    if (star) {
+      star.textContent = selected ? "★" : "☆";
+      star.title = selected ? "取消收藏" : "收藏商品";
+      star.setAttribute("aria-label", star.title);
+      star.setAttribute("aria-pressed", String(selected));
+    }
   } catch (error) {
     toast(error.message);
   } finally {
@@ -837,6 +890,10 @@ function editProduct(product, field) {
   byId("edit-note-field").hidden = category;
   byId("reset-category").hidden = !category;
   byId("editor-error").hidden = true;
+  if (category && !products.categoryGroups.length) {
+    toast("品类仍在读取，请稍后重试");
+    return;
+  }
   if (category) fillCategorySelect(byId("edit-category"), product.category);
   else byId("edit-note").value = product.note || "";
   byId("product-editor").showModal();
@@ -883,16 +940,17 @@ async function loadReviewPicker(page = reviewPicker.page) {
   results.innerHTML = '<p class="muted" role="status">正在读取商品…</p>';
   try {
     const data = await api("/api/review-products?" + new URLSearchParams({ page, q: reviewPicker.q }), { signal: controller.signal });
-    if (request !== reviewPicker.request || reviews.scope) return;
+    if (request !== reviewPicker.request || reviews.scope || currentPage !== "reviews") return;
     reviewPicker.page = data.page;
     results.innerHTML = data.items.length ? data.items.map((product, index) => `
-      <a class="panel review-product-card" href="?page=reviews&product=${product.id}" data-route>
-        ${productImage(product, "", null, index === 0)}
+      <a class="panel review-product-card" title="${escapeHtml(product.title)}" href="?page=reviews&product=${product.id}" data-route>
+        ${productImage(product, "", null, index < 4)}
         <div class="card-content">
-          <strong>${escapeHtml(product.title)}</strong>
-          <span class="muted small">${platformTag(product.platform)} ${number(product.local_review_count)} 条已入库评论</span>
+          <strong lang="pt-BR" class="product-title">${escapeHtml(product.title)}</strong>
+          <span class="card-meta">${platformTag(product.platform)}<span>${number(product.local_review_count)} 条评论</span></span>
         </div>
       </a>`).join("") : '<p class="muted">没有找到商品。</p>';
+    observeImages(results);
     pager.hidden = data.pages < 2;
     byId("review-product-page").textContent = `${data.page} / ${data.pages}`;
     byId("review-product-prev").disabled = data.page <= 1;
@@ -907,8 +965,13 @@ byId("review-product-search").addEventListener("submit", event => {
   reviewPicker.q = byId("review-product-query").value.trim();
   loadReviewPicker(1);
 });
-byId("review-product-prev").addEventListener("click", () => loadReviewPicker(reviewPicker.page - 1));
-byId("review-product-next").addEventListener("click", () => loadReviewPicker(reviewPicker.page + 1));
+function changePickerPage(offset) {
+  loadReviewPicker(reviewPicker.page + offset);
+  window.scrollTo(0, 0);
+}
+
+byId("review-product-prev").addEventListener("click", () => changePickerPage(-1));
+byId("review-product-next").addEventListener("click", () => changePickerPage(1));
 
 function resetReviewScope(scope) {
   if (scope === reviews.scope) return;
@@ -921,9 +984,6 @@ function resetReviewScope(scope) {
   byId("review-filter").reset();
   reviews.keyword = null;
   renderReviewKeywordSelection();
-  byId("review-platform-field").hidden = Boolean(scope);
-  byId("review-item-field").hidden = Boolean(scope);
-  byId("review-platform-field").parentElement.classList.toggle("scoped", Boolean(scope));
   byId("review-product").hidden = !scope;
   byId("review-pager").hidden = true;
   for (const [id, text] of [["review-rows", "正在读取评论…"], ["review-rating", "正在读取评分…"], ["review-insights", "正在读取评论主题…"]]) {
@@ -970,11 +1030,7 @@ function reviewParams(page) {
     page_size: "30"
   });
   if (reviews.keyword) params.set("keyword", reviews.keyword.key);
-  if (reviews.scope) params.set("product_id", reviews.scope);
-  else {
-    params.set("platform", readField("review-platform"));
-    params.set("item_id", readField("review-item"));
-  }
+  params.set("product_id", reviews.scope);
   return params;
 }
 
@@ -1020,8 +1076,6 @@ function renderReviewInsights(data) {
 function reviewItem(review) {
   const sentimentColor = { "正向": "good", "中性": "warn", "负向": "bad" }[review.sentiment] || "";
   const date = review.review_time ? escapeHtml(shortDate(review.review_time)) : "";
-  const name = escapeHtml(review.title || (review.item_id ? `商品 ${review.item_id}` : "商品未关联"));
-  const product = review.product_id ? `<a class="text-link" data-route href="${escapeHtml(productReviewLink(review.product_id))}" title="${name}">${name}</a>` : `<span>${name}</span>`;
   const original = review.comment?.trim() ? review.comment : "";
   const translation = review.translation && review.translation !== review.comment ? review.translation : "";
   return `<article class="review-item">
@@ -1039,7 +1093,6 @@ function reviewItem(review) {
       ${review.media_count > 0 ? `<span class="muted small">图片 / 视频 ${number(review.media_count)}</span>` : ""}
       ${review.likes > 0 ? `<span class="muted small">有帮助 ${number(review.likes)}</span>` : ""}
     </div>
-    ${reviews.scope ? "" : `<div class="review-item-caption muted small">${product}${platformTag(review.platform)}</div>`}
   </article>`;
 }
 
@@ -1065,7 +1118,7 @@ async function loadReviews(page = 1) {
     byId("review-total").textContent = `${number(data.total)} 条评论`;
     byId("review-rows").innerHTML = data.items.length ? data.items.map(reviewItem).join("")
       : emptyState("没有符合条件的评论", reviews.keyword ? "可取消关键词筛选或调整其他条件。"
-        : reviews.scope ? "可清空筛选，或前往原商品查看评论。" : "可清空筛选，或从数据导入页导入评论 JSON。");
+        : "可清空筛选，或前往原商品查看评论。");
     renderReviewInsights(summary);
   } catch (error) {
     if (request !== reviews.request) return;
@@ -1104,7 +1157,6 @@ async function saveTask(event) {
     dialog.close();
     toast("任务计划已保存");
     loadTasks();
-    loadStats();
   } catch (failure) {
     error.textContent = failure.message;
     error.hidden = false;
@@ -1148,8 +1200,7 @@ async function importFile(input) {
     const body = await file.text();
     const data = await api("/api/import/json", { method: "POST", headers: { "Content-Type": "application/json" }, body });
     state.textContent = data.message;
-    loadStats();
-    loadOptions();
+    locationsRequest = null;
   } catch (error) {
     state.textContent = "导入失败 · " + error.message;
   } finally {
@@ -1158,22 +1209,33 @@ async function importFile(input) {
   }
 }
 
+async function showReviews() {
+  const id = reviews.scope;
+  byId("review-picker").hidden = Boolean(id);
+  byId("review-workflow").hidden = !id;
+  byId("review-workspace").hidden = !id;
+  if (!id) {
+    reviewTools?.show(null);
+    return loadReviewPicker();
+  }
+  loadReviewProduct();
+  loadReviews(reviews.page);
+  try {
+    if (!reviewTools) ({ reviewTools } = await import("./review_tools.js?v=0.10.25"));
+    if (currentPage === "reviews" && id === reviews.scope) reviewTools.show(id);
+  } catch {
+    byId("review-translation-status").textContent = "评论工具加载失败，请刷新页面";
+    toast("评论工具加载失败，请刷新页面");
+  }
+}
+
 const pageLoaders = {
-  dashboard: loadAnalytics,
-  products: () => loadProducts(products.page),
-  reviews: () => {
-    const scoped = Boolean(reviews.scope);
-    byId("review-picker").hidden = scoped;
-    byId("review-workflow").hidden = !scoped;
-    byId("review-workspace").hidden = !scoped;
-    reviewTools.show(scoped ? reviews.scope : null);
-    if (scoped) {
-      loadReviewProduct();
-      loadReviews(reviews.page);
-    } else {
-      loadReviewPicker();
-    }
+  dashboard: () => Promise.all([loadStats(), loadAnalytics()]),
+  products: () => {
+    if (!byId("product-advanced").hidden) loadLocations();
+    return loadProducts(products.page);
   },
+  reviews: showReviews,
   tasks: loadTasks,
   sources: loadCaptureStatus,
   logs: loadLogs
@@ -1195,11 +1257,24 @@ function renderRoute({ focus = false } = {}) {
   });
   const title = byId("page-title");
   title.textContent = titles[currentPage];
-  byId("workspace-current").textContent = titles[currentPage];
+  const ownSearch = currentPage === "products" || currentPage === "reviews";
+  byId("page-header").classList.toggle("visually-hidden", ownSearch);
+  byId("workspace-search").hidden = ownSearch;
   document.title = titles[currentPage] + " · Leida";
   byId("refresh-page").hidden = !pageLoaders[currentPage];
   updateSubtitle();
-  if (currentPage !== "reviews") reviewTools.show(null);
+  thumbnails?.disconnect();
+  if (currentPage !== "reviews") {
+    reviewTools?.show(null);
+    ++reviewPicker.request;
+    reviewPicker.controller?.abort();
+    ++reviews.request;
+  }
+  if (currentPage !== "products") {
+    ++products.request;
+    products.controller?.abort();
+    products.facetController?.abort();
+  }
   const loading = pageLoaders[currentPage]?.();
   if (focus) {
     title.focus({ preventScroll: true });
@@ -1215,7 +1290,16 @@ function setDisclosure(button, expanded) {
     }
   }
   button.setAttribute("aria-expanded", String(expanded));
-  byId(button.dataset.disclosure).hidden = !expanded;
+  const panel = button.dataset.disclosure;
+  byId(panel).hidden = !expanded;
+  if (expanded && panel === "product-advanced") loadLocations();
+  if (expanded && panel === "listing-periods") {
+    renderListingPeriods();
+    if (!products.listingGroups && products.facetFilter) {
+      products.facetController?.abort();
+      loadProductFacets(products.facetFilter, products.facetKey);
+    }
+  }
 }
 
 function navigate(href) {
@@ -1228,6 +1312,7 @@ document.addEventListener("click", event => {
   const link = event.target.closest("a[data-route]");
   if (link && !event.defaultPrevented && event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
     event.preventDefault();
+    if (link.hasAttribute("data-discovery")) products.entry = null;
     navigate(link.href);
     return;
   }
@@ -1266,20 +1351,21 @@ byId("workspace-search").addEventListener("submit", event => {
 document.addEventListener("keydown", event => {
   if (event.key.toLowerCase() === "k" && (event.ctrlKey || event.metaKey) && !document.querySelector("dialog[open]")) {
     event.preventDefault();
-    const field = byId("workspace-query");
+    const field = currentPage === "products" ? byId("q") :
+      currentPage === "reviews" ? byId(reviews.scope ? "review-q" : "review-product-query") : byId("workspace-query");
     field.focus();
     field.select();
   }
 });
 byId("refresh-page").addEventListener("click", () => {
   loadService();
-  loadStats();
+  if (currentPage === "products") locationsRequest = null;
   pageLoaders[currentPage]?.();
 });
 byId("product-filter").addEventListener("submit", event => {
   event.preventDefault();
   products.listingPeriods = new Set(products.pendingPeriods);
-  if (event.submitter?.id === "apply-listing-periods") {
+  if (!byId("listing-periods").hidden) {
     const disclosure = document.querySelector('[data-disclosure="listing-periods"]');
     setDisclosure(disclosure, false);
     disclosure.focus();
@@ -1334,6 +1420,12 @@ byId("review-keywords").addEventListener("click", event => {
 });
 byId("sales-metric").addEventListener("change", updateSalesLabel);
 byId("platform").addEventListener("change", applyPlatformPreset);
+byId("page-jump").addEventListener("submit", event => {
+  event.preventDefault();
+  const page = byId("jump-page").valueAsNumber;
+  if (Number.isInteger(page) && page !== products.page) loadProducts(page, { reuseFacets: true });
+});
+byId("jump-page").addEventListener("focus", event => event.target.select());
 byId("product-page-size").addEventListener("change", event => {
   products.pageSize = Number(event.target.value);
   try { localStorage.setItem("latam-product-page-size", event.target.value); } catch { /* Keep the in-memory setting. */ }
@@ -1342,7 +1434,11 @@ byId("product-page-size").addEventListener("change", event => {
 byId("sort-by").addEventListener("change", () => loadProducts(1, { reuseFacets: true }));
 for (const [direction, offset] of [["prev", -1], ["next", 1]]) {
   byId("product-" + direction).addEventListener("click", () => loadProducts(products.page + offset, { focusFirst: true, reuseFacets: true }));
-  byId("review-" + direction).addEventListener("click", () => loadReviews(reviews.page + offset));
+  byId("jump-" + direction).addEventListener("click", () => loadProducts(products.page + offset, { reuseFacets: true }));
+  byId("review-" + direction).addEventListener("click", async () => {
+    await loadReviews(reviews.page + offset);
+    if (currentPage === "reviews" && reviews.scope) byId("review-list-title").scrollIntoView({ block: "start" });
+  });
 }
 
 byId("product-editor-form").addEventListener("submit", event => { event.preventDefault(); saveProductEdit(); });
@@ -1359,8 +1455,4 @@ document.querySelectorAll("dialog").forEach(dialog => dialog.addEventListener("c
 byId("json-file").addEventListener("change", event => importFile(event.target));
 
 loadService();
-const initialPageLoad = renderRoute();
-Promise.resolve(currentPage === "products" ? initialPageLoad : undefined).then(() => {
-  loadStats();
-  loadOptions();
-});
+renderRoute();

@@ -59,6 +59,38 @@ class CategoryApiTests(unittest.TestCase):
             )
         self.client = self.enterContext(TestClient(app))
 
+    def test_on_demand_filters_preserve_totals_and_months(self):
+        params = {"include_collection_paths": False, "facets_only": True, "min_price": 32}
+        full = self.client.get("/api/products", params=params).json()
+        self.assertIn("listing_months", full)
+        self.assertEqual(sum(row["count"] for row in full["listing_months"]), 3)
+        light = self.client.get("/api/products", params={**params, "include_listing_months": False}).json()
+        self.assertEqual(light, {k: v for k, v in full.items() if k != "listing_months"})
+
+    def test_location_only_options_keep_platform_scope(self):
+        with database.connect() as db:
+            db.execute("UPDATE products SET shop_location=CASE platform WHEN 'shein' THEN 'SP' ELSE 'RJ' END")
+        for platform, expected in [("", ["RJ", "SP"]), ("shein", ["SP"]), ("shopee", ["RJ"])]:
+            params = {"platform": platform, "locations_only": True}
+            result = self.client.get("/api/product-options", params=params)
+            self.assertEqual(result.json(), {"locations": expected})
+
+    def test_dashboard_omits_raw_payload_only_on_compact_request(self):
+        with database.connect() as db:
+            db.execute("UPDATE products SET monthly_sold_delta=3 WHERE item_id='111'")
+            db.execute("UPDATE products SET price_delta=-2 WHERE item_id='333'")
+        full = self.client.get("/api/analytics").json()
+        light = self.client.get("/api/analytics?compact=true").json()
+        for key in ["categories", "sales_quality"]:
+            self.assertEqual(full[key], light[key])
+        self.assertEqual(len(light["movers"]), 2)
+        for detail, card in zip(full["movers"], light["movers"]):
+            self.assertIn("raw_json", detail)
+            self.assertNotIn("raw_json", card)
+            self.assertEqual(card, {k: detail[k] for k in card})
+            self.assertIn("image_url", card)
+            self.assertIn("monthly_sold_delta", card)
+
     def test_backfill_preserves_saved_product_fields_and_aligns_facets(self):
         response = self.client.get(
             "/api/products",

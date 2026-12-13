@@ -160,7 +160,7 @@ async function refresh() {
 
   document.getElementById("captures").textContent = state.captureCount;
   document.getElementById("products").textContent = local.stats?.products ?? state.productCount;
-  document.getElementById("reviews").textContent = local.stats?.reviews ?? state.reviewCount;
+  document.getElementById("reviews").textContent = local.stats?.review_total ?? local.stats?.reviews ?? state.reviewCount;
   if (document.activeElement !== document.getElementById("bulk-max")) {
     document.getElementById("bulk-max").value = state.bulkMaxItems || 3000;
   }

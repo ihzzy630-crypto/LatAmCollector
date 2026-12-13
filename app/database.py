@@ -228,6 +228,15 @@ def initialize() -> None:
                 db.execute(f"ALTER TABLE products ADD COLUMN {column} {definition}")
         db.execute("CREATE INDEX IF NOT EXISTS idx_products_first_seen ON products(first_seen_at)")
         db.execute("CREATE INDEX IF NOT EXISTS idx_products_price_changed ON products(price_changed_at DESC)")
+        # Cover the radar counts and dashboard aggregates without reading raw product payloads.
+        # Create these only after legacy databases have received the columns above.
+        db.execute("""CREATE INDEX IF NOT EXISTS idx_products_radar
+                      ON products(monthly_sold, id, price, category, created_at, monthly_sold_estimated)""")
+        db.execute("CREATE INDEX IF NOT EXISTS idx_products_favorites ON products(id) WHERE is_favorite=1")
+        db.execute("""CREATE INDEX IF NOT EXISTS idx_products_movers ON products(last_changed_at DESC)
+                      WHERE monthly_sold_delta<>0 OR historical_sold_delta<>0 OR price_delta<>0""")
+        db.execute("""CREATE INDEX IF NOT EXISTS idx_products_locations ON products(shop_location)
+                      WHERE shop_location IS NOT NULL AND shop_location<>''""")
         if not db.in_transaction:
             db.execute("BEGIN IMMEDIATE")
         version = db.execute("PRAGMA user_version").fetchone()[0]
