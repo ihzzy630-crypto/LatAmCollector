@@ -24,11 +24,12 @@ function renderBulk(status) {
   const start = document.getElementById("bulk-start");
   const stop = document.getElementById("bulk-stop");
   const categoryPage = status?.mode === "category_page";
-  if (queue.listingEntry(activeTab?.url)) {
+  const amazonList = ["search","bsr"].includes(globalThis.LeidaAmazon?.entry(activeTab?.url)?.kind);
+  if (amazonList || queue.listingEntry(activeTab?.url)) {
     const blocked = status?.status === "blocked";
     const otherTask = status?.status === "running" && !categoryPage;
     const started = startedCurrentTab === activeTab.id;
-    document.getElementById("bulk-title").textContent = "当前 Shopee 商品列表";
+    document.getElementById("bulk-title").textContent = amazonList ? "当前 Amazon 巴西列表" : "当前 Shopee 商品列表";
     document.getElementById("bulk-limit").hidden = true;
     document.getElementById("bulk-actions").style.gridTemplateColumns = otherTask ? "" : "1fr";
     document.getElementById("bulk-help").textContent = "从当前页翻到列表末页。新标签页显示进度，可以暂停或继续。";
@@ -103,6 +104,7 @@ async function readLocalPlatform() {
 function platformForTab(tab) {
   try {
     const host = new URL(tab?.url || "").hostname;
+    if (host === "www.amazon.com.br" || host === "amazon.com.br") return "amazon_br";
     if (host === "shopee.com.br" || host.endsWith(".shopee.com.br")) return "shopee";
     if (host === "br.shein.com" || host.endsWith(".br.shein.com")) return "shein";
   } catch (_) {}
@@ -131,14 +133,19 @@ async function refresh() {
     })
   ]);
   const platform = platformForTab(tab);
-  const tabStatus = platform ? await readTabStatus(tab.id, platform) : null;
+  const tabStatus = platform && platform !== "amazon_br" ? await readTabStatus(tab.id, platform) : null;
   activeTab = tab;
   activePlatform = platform;
   platformReady = local.ready;
   pageReady = Boolean(tabStatus);
   setStatus("platform", local.message, local.ready);
   document.getElementById("page-name").textContent = platform === "shein" ? "SHEIN 页面" : platform === "shopee" ? "Shopee 页面" : "采集页面";
-  let pageMessage = "请打开 Shopee / SHEIN";
+  let pageMessage = "请打开 Shopee / SHEIN / Amazon";
+  if (platform === "amazon_br") {
+    document.getElementById("page-name").textContent = "Amazon 巴西";
+    pageReady = Boolean(globalThis.LeidaAmazon?.entry(tab.url));
+    pageMessage = pageReady ? "公开榜单、搜索或商品页" : "请打开分类畅销榜、搜索页或商品页";
+  }
   if (platform === "shein") pageMessage = pageReady ? "已连接" : "请刷新当前 SHEIN 标签页";
   if (platform === "shopee") {
     if (!tabStatus) pageMessage = "请重开或刷新当前标签页";
@@ -172,11 +179,35 @@ async function refresh() {
     last.textContent = "最近捕获：" + new Date(state.lastCapture).toLocaleString();
     last.className = "muted";
   }
+  if (platform === "amazon_br") {
+    const search = ["search","bsr"].includes(LeidaAmazon.entry(tab.url)?.kind);
+    document.getElementById("amazon-once").hidden = !search;
+    document.getElementById("amazon-once").disabled = !platformReady || startingCurrent || startedCurrentTab === tab.id;
+    if (search) return renderBulk({status:"idle", message:"从当前页开始 · 同一标签页逐页采集"});
+    document.getElementById("bulk-title").textContent = "Amazon 巴西 · 公开商品";
+    document.getElementById("bulk-limit").hidden = true;
+    document.getElementById("bulk-stop").hidden = true;
+    document.getElementById("bulk-start").textContent = "采集本页";
+    document.getElementById("bulk-start").disabled = !pageReady || !platformReady || startingCurrent;
+    document.getElementById("bulk-help").textContent = "多页采集请进入批量采集队列，选择 Amazon 巴西。";
+    return;
+  }
   if (platform === "shopee") renderBulk(tabStatus || { status: "idle", message: "重开 Shopee 标签页后再查看采集状态" });
   else renderBulk(tabStatus || { status: "idle", message: platform === "shein" ? "当前页面助手尚未连接，请刷新此标签页" : pageMessage });
 }
 
 async function sendBulkCommand(action) {
+  if (activePlatform === "amazon_br" && (action === "once" || (action === "start" && LeidaAmazon.entry(activeTab?.url)?.kind === "asin")) && !startingCurrent) {
+    startingCurrent = true;
+    const label = document.getElementById("bulk-state");
+    label.textContent = "正在读取本页…";
+    try {
+      const reply = await chrome.tabs.sendMessage(activeTab.id, {type:"LEIDA_AMAZON_READ",save:true},{frameId:0});
+      label.textContent = reply?.result?.message || reply?.error || "未识别商品，请检查页面或验证提示。";
+    } catch { label.textContent = "请刷新 Amazon 页面后重试。"; }
+    finally { startingCurrent = false; }
+    return;
+  }
   if (activeTab?.id == null || !pageReady) {
     document.getElementById("bulk-state").textContent = "请先打开 Shopee 或 SHEIN 商品列表页";
     return;
@@ -238,6 +269,7 @@ async function sendBulkCommand(action) {
   }
 }
 
+document.getElementById("amazon-once").onclick = () => sendBulkCommand("once");
 document.getElementById("bulk-start").addEventListener("click", () => sendBulkCommand("start"));
 document.getElementById("bulk-stop").addEventListener("click", () => sendBulkCommand("stop"));
 document.getElementById("bulk-max").addEventListener("change", async (event) => {
@@ -246,11 +278,16 @@ document.getElementById("bulk-max").addEventListener("change", async (event) => 
   await chrome.storage.local.set({ bulkMaxItems: value });
 });
 document.getElementById("queue").addEventListener("click", async () => {
-  const url = chrome.runtime.getURL("queue.html");
-  const tabs = await chrome.tabs.query({});
-  const existing = tabs.find(tab => tab.url === url);
-  if (existing) await chrome.tabs.update(existing.id, { active: true });
-  else await chrome.tabs.create({ url });
+  const tabs = await chrome.tabs.query({ url: "http://127.0.0.1/*" });
+  const candidates = tabs.filter(tab => tab.url?.startsWith(LOCAL_URL + "/") && new URL(tab.url).pathname === "/");
+  candidates.sort((a,b) => Number(b.url.includes("page=batch")) - Number(a.url.includes("page=batch")));
+  for (const tab of candidates) {
+    if (!await chrome.tabs.sendMessage(tab.id, { type: "LEIDA_OPEN_BATCH" }, { frameId: 0 }).catch(() => false)) continue;
+    await chrome.tabs.update(tab.id, { active: true });
+    await chrome.windows.update(tab.windowId, { focused: true });
+    return;
+  }
+  await chrome.tabs.create({ url: LOCAL_URL + "/?page=batch" });
 });
 document.getElementById("shopee-home").addEventListener("click", () => chrome.tabs.create({ url: SHOPEE_HOME }));
 document.getElementById("dashboard").addEventListener("click", () => chrome.tabs.create({ url: LOCAL_URL + "/?page=products" }));
@@ -272,7 +309,7 @@ function showQueueSummary(value) {
   summary.hidden = !entries.length;
   if (!entries.length) return;
   const done = entries.filter(entry => entry.status === "done").length;
-  const labels = { running: "采集中", paused: "已暂停", done: "已完成", idle: "待开始" };
+  const labels = { running: "采集中", paused: "已暂停", stopped: "已停止", done: "已完成", idle: "待开始" };
   summary.dataset.state = value.status;
   summary.textContent = `${value.needsReview ? "需处理" : labels[value.status] || "待开始"} · ${done}/${entries.length}`;
 }

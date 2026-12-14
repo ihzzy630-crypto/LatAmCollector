@@ -3,10 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Shopee 批量采集 · Leida</title>
+  <title>巴西站批量采集 · Leida</title>
   <link rel="stylesheet" href="queue.css">
   <script defer src="queue_core.js"></script>
   <script defer src="queue_keywords.js"></script>
+  <script defer src="amazon_market.js"></script>
+  <script defer src="amazon_queue.js"></script>
   <script defer src="queue.js"></script>
 </head>
 <body>
@@ -26,8 +28,10 @@
           <button role="tab" id="tab-open" aria-controls="opened" aria-selected="true">已打开的列表</button>
           <button role="tab" id="tab-category" aria-controls="categories" aria-selected="false" tabindex="-1">分类与子类</button>
           <button role="tab" id="tab-keyword" aria-controls="keywords" aria-selected="false" tabindex="-1">关键词搜索</button>
+          <button role="tab" id="tab-amazon" aria-controls="amazon" aria-selected="false" tabindex="-1">Amazon 搜索与商品</button>
+          <button role="tab" id="tab-bsr" aria-controls="bsr" aria-selected="false" tabindex="-1">Amazon BSR 畅销榜</button>
         </div>
-        <a href="https://shopee.com.br/" target="_blank" rel="noopener">打开 Shopee 巴西站 ↗</a>
+        <a id="source-home" href="https://shopee.com.br/" target="_blank" rel="noopener">打开 Shopee 巴西站 ↗</a>
       </div>
       <div class="listing-views" id="listing-views">
       <label for="listing-mode">新增采集入口的排序</label>
@@ -39,6 +43,33 @@
         <option value="original">原排序</option>
       </select>
       </div>
+      <section id="bsr" role="tabpanel" aria-labelledby="tab-bsr" hidden>
+        <div class="actions">
+          <label for="bsr-list">巴西站榜单</label>
+          <select id="bsr-list" data-edit>
+            <option value="fashion/17681969011">时尚 › 女装总榜</option>
+            <option value="fashion/17681988011">女装 › 配饰</option>
+            <option value="fashion/17681990011">女装 › 包袋</option>
+            <option value="fashion/17681989011">女装 › 鞋履</option>
+            <option value="fashion/17681991011">女装 › 珠宝</option>
+            <option value="fashion/17681992011">女装 › 手表</option>
+            <option value="fashion/17681993011">女装 › 服装</option>
+            <option value="fashion">时尚总榜</option>
+          </select>
+          <button id="bsr-add" class="primary" data-edit>添加所选榜单</button>
+          <button id="bsr-tabs" data-edit>只添加已打开的畅销榜</button>
+        </div>
+        <p class="muted">其他类目请从右上角打开畅销榜，进入具体分类后添加。只记录榜内名次，不推算销量。</p>
+      </section>
+      <section id="amazon" role="tabpanel" aria-labelledby="tab-amazon" hidden>
+        <label class="input-label" for="amazon-input">葡语关键词、Amazon 巴西搜索链接或商品链接，每行一个</label>
+        <textarea id="amazon-input" data-edit rows="3" placeholder="organizador de gaveta"></textarea>
+        <div class="actions">
+          <button id="amazon-add" data-edit type="button">添加到队列</button>
+          <button id="amazon-tabs" data-edit type="button">添加已打开的 Amazon 页面</button>
+          <span class="muted">按网页排序采集，按 ASIN 去重。月购人数为估算档位。</span>
+        </div>
+      </section>
       <section id="opened" role="tabpanel" aria-labelledby="tab-open">
         <div class="actions">
           <span id="open-count" role="status"></span>
@@ -89,6 +120,8 @@
         <div class="actions">
           <button id="start" class="primary" type="button" disabled>一键开始</button>
           <button id="pause" type="button" disabled>暂停</button>
+          <button id="stop" type="button" disabled title="停止整个队列，保留已入库商品和进度">停止队列</button>
+          <button id="return-worker" type="button" hidden>返回当前入口</button>
           <button id="show-worker" type="button" disabled>查看采集页</button>
         </div>
         <p id="queue-stats" class="muted"></p>

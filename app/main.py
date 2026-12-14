@@ -13,7 +13,7 @@ import sys
 import threading
 import time
 import webbrowser
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from http.client import HTTPConnection, HTTPException as HTTPClientError
 from pathlib import Path
 from typing import Annotated, Any
@@ -24,7 +24,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import image_cache, review_translation
+from . import amazon, image_cache, review_translation
 from .categories import CATEGORY_GROUPS, CATEGORY_ORIGIN_RANK, CATEGORIES, classify_stored_product
 from .collection_categories import (
     attach_collection_paths, collection_facets, collection_path, remember_category_context, save_collection_path,
@@ -44,7 +44,7 @@ from .review_capture import reconcile_review_identity, review_target
 PLATFORM_HOST = "127.0.0.1"
 PLATFORM_PORT = 8765
 PLATFORM_URL = f"http://{PLATFORM_HOST}:{PLATFORM_PORT}"
-APP_VERSION = "0.10.25"
+APP_VERSION = "0.10.31"
 
 
 def resource_path(relative: str) -> Path:
@@ -157,6 +157,11 @@ def product_query(params: dict[str, Any]) -> tuple[str, list[Any]]:
         "category": "category = ?",
         "collection_status": "collection_status = ?",
     }
+    platform = params.get("platform") or ""
+    if platform.startswith("amazon_bsr:"):
+        where.append("platform='amazon_br' AND id IN (SELECT product_id FROM amazon_bsr WHERE board=?)")
+        values.append(platform.split(":", 1)[1])
+        del mapping["platform"]
     for key, clause in mapping.items():
         if params.get(key):
             where.append(clause)
@@ -233,9 +238,9 @@ def product_query(params: dict[str, Any]) -> tuple[str, list[Any]]:
         where.append("shop_location LIKE ?")
         values.append("%" + str(params["location"]) + "%")
     if params.get("q"):
-        where.append("(title LIKE ? OR shop_name LIKE ?)")
+        where.append("(title LIKE ? OR shop_name LIKE ? OR item_id = ?)")
         term = "%" + str(params["q"]) + "%"
-        values.extend([term, term])
+        values.extend([term, term, str(params["q"]).strip().upper()])
     if params.get("discovered_since"):
         where.append("first_seen_at >= ?")
         values.append(params["discovered_since"])
@@ -414,11 +419,24 @@ def products(
                 order_column = sort_columns.get(sort_by, "monthly_sold")
                 order = f"{order_column} {direction}"
             order += ", id DESC"
+        board = platform.split(":", 1)[1] if platform.startswith("amazon_bsr:") else ""
+        if board and sort_by == "bsr":
+            order = "(SELECT position FROM amazon_bsr b WHERE b.product_id=id AND b.board=?), id DESC"
+            values.append(board)
         rows = db.execute(
             f"SELECT {columns} FROM {catalog} WHERE {where} ORDER BY {order} LIMIT ? OFFSET ?",
             values + [page_size, (page - 1) * page_size],
         ).fetchall()
         items = [enrich_product(dict(row)) for row in rows]
+        by_id = {item["id"]: item for item in items if item["platform"] in amazon.MARKETS}
+        if by_id:
+            marks = ",".join("?" for _ in by_id)
+            for badge in db.execute(f"""SELECT product_id,board,label,position,observed_at FROM amazon_bsr
+                                       WHERE product_id IN ({marks}) ORDER BY observed_at DESC""", list(by_id)):
+                if not board or board == badge["board"]:
+                    by_id[badge["product_id"]].setdefault("bsr", []).append(dict(badge))
+        facets["boards"] = [dict(r) for r in db.execute(
+            "SELECT board,label,max(observed_at) AS stamp FROM amazon_bsr GROUP BY board ORDER BY label")]
         if include_collection_paths:
             attach_collection_paths(db, items, collection_parent, collection_child, paths)
         if not compact:
@@ -498,7 +516,7 @@ def price_history(product_id: int, limit: int = 60):
     with connect() as db:
         db.execute("BEGIN")
         product = db.execute(
-            "SELECT price, price_delta, price_checked_at, price_changed_at FROM products WHERE id=?", (product_id,),
+            "SELECT platform, price, price_delta, price_checked_at, price_changed_at FROM products WHERE id=?", (product_id,),
         ).fetchone()
         if product is None:
             raise HTTPException(404, "商品不存在")
@@ -508,7 +526,12 @@ def price_history(product_id: int, limit: int = 60):
             (product_id, min(max(limit, 1), 200)),
         ).fetchall()
         months = monthly_price_history(db, product_id, product)
-    return {**dict(product), "history": [dict(row) for row in rows], "months": months}
+        badges = []
+        if product["platform"] in amazon.MARKETS:
+            badges = [dict(row) for row in db.execute(
+                """SELECT observed_day, threshold FROM amazon_monthly_badges
+                   WHERE product_id=? ORDER BY observed_day DESC""", (product_id,))]
+    return {**dict(product), "history": [dict(row) for row in rows], "months": months, "badges": badges}
 
 
 @app.patch("/api/products/{product_id}")
@@ -767,24 +790,41 @@ def import_payload(
     if not isinstance(payload, dict):
         raise HTTPException(400, "JSON 顶层必须是对象")
     host = (urlparse(source_url).hostname or "").lower() if source_url else ""
-    if host == "br.shein.com" or host.endswith(".br.shein.com"):
+    if amazon.marketplace(source_url):
+        platform = amazon.marketplace(source_url)
+    elif host == "br.shein.com" or host.endswith(".br.shein.com"):
         platform = "shein"
     elif host == "shopee.com.br" or host.endswith(".shopee.com.br"):
         platform = "shopee"
     else:
         platform = detect_platform(payload)
-    products_found = parse_products(payload, platform)
-    reviews_found = parse_reviews(payload, platform)
+    if platform in amazon.MARKETS:
+        products_found = amazon.parse(payload, platform)
+        board = amazon.board_key(page_url)
+        if board:
+            ranks = {row["asin"]: row["rank"] for row in payload["items"]
+                     if isinstance(row.get("asin"), str) and type(row.get("rank")) is int}
+            label = str(payload.get("board") or board).strip()[:120]
+        if not products_found:
+            raise HTTPException(400, "未识别到有效的 Amazon 商品")
+        reviews_found = []
+    else:
+        products_found = parse_products(payload, platform)
+        reviews_found = parse_reviews(payload, platform)
     listing_source = shopee_listing_source(page_url) if platform == "shopee" else ""
     source_path = urlparse(source_url).path
     card_observation = source_path in {SHOPEE_CARD_SOURCE, SHEIN_CARD_SOURCE, PAGE_PRODUCT_SOURCE}
     if source_path == PAGE_PRODUCT_SOURCE and not listing_source:
         listing_source = "browse"
+    if platform in amazon.MARKETS:
+        listing_source = "search" if urlparse(page_url).path.rstrip("/") == "/s" else "browse"
     lowered_source_path = source_path.lower()
     is_review_source = any(marker in lowered_source_path for marker in ("get_ratings", "/comment/", "goods_review", "goods_comment"))
     is_detail_source = any(marker in lowered_source_path for marker in (
         "item/get", "pdp/get_pc", "productdetail", "quickview", "detail_static", "detail_realtime",
     ))
+    if platform in amazon.MARKETS:
+        is_detail_source = listing_source == "browse"
     price_source = "import"
     if source_url:
         price_source = "card" if card_observation else "detail" if is_detail_source else "list"
@@ -858,7 +898,10 @@ def import_payload(
                 for nullable in ("shop_name", "shop_location", "product_url", "image_url"):
                     if not p.get(nullable):
                         p[nullable] = existing[nullable]
-                if card_observation:
+                if platform in amazon.MARKETS:
+                    p["rating"] = p["rating"] or existing["rating"]
+                    p["review_count"] = p["review_count"] or existing["review_count"]
+                elif card_observation:
                     p["rating"] = existing["rating"] or p["rating"]
                     p["review_count"] = existing["review_count"] or p["review_count"]
                     p["dom_only"] = existing["dom_only"]
@@ -915,6 +958,19 @@ def import_payload(
             ).fetchone()
             price_changes += record_price(db, saved["id"], existing, price, price_stamp, price_source)
             save_collection_path(db, saved["id"], path)
+            if platform in amazon.MARKETS and board and p["item_id"] in ranks:
+                db.execute("DELETE FROM amazon_bsr WHERE board=? AND position=? AND product_id<>?",
+                           (board, ranks[p["item_id"]], saved["id"]))
+                db.execute("""INSERT INTO amazon_bsr(product_id, board, label, position, observed_at)
+                              VALUES (?,?,?,?,?) ON CONFLICT(product_id,board) DO UPDATE SET
+                              label=excluded.label, position=excluded.position, observed_at=excluded.observed_at""",
+                           (saved["id"], board, label, ranks[p["item_id"]], captured_at))
+            if platform in amazon.MARKETS and monthly_available:
+                day = received.astimezone(timezone(timedelta(hours=-3))).date().isoformat()
+                db.execute("""INSERT INTO amazon_monthly_badges(product_id, observed_day, observed_at, threshold)
+                              VALUES (?, ?, ?, ?) ON CONFLICT(product_id, observed_day) DO UPDATE SET
+                              observed_at=excluded.observed_at, threshold=excluded.threshold""",
+                           (saved["id"], day, captured_at, p["monthly_sold"]))
             if sales_observation:
                 record_sale(db, saved["id"], captured_at, observed_sold, observed_estimated)
         target = review_target(db, source_url, page_url, payload) if reviews_found and page_url else None
@@ -1026,10 +1082,15 @@ async def capture_from_chrome(request: Request):
         platform = "shopee"
     elif host == "br.shein.com" or host.endswith(".br.shein.com"):
         platform = "shein"
+    elif amazon.marketplace(source_url):
+        platform = amazon.marketplace(source_url)
     if parsed_url.scheme != "https" or not platform:
-        raise HTTPException(403, "只接受 Shopee 或 SHEIN 巴西站公开数据")
+        raise HTTPException(403, "只接受已支持平台的公开商品数据")
     page_url = str(body.get("page_url") or "")
-    if platform == "shopee" and parsed_url.path == SHOPEE_CARD_SOURCE:
+    if platform in amazon.MARKETS:
+        if not amazon.valid_capture(source_url, page_url, payload):
+            raise HTTPException(400, "仅支持 Amazon 公开搜索和商品详情")
+    elif platform == "shopee" and parsed_url.path == SHOPEE_CARD_SOURCE:
         if host not in {"shopee.com.br", "www.shopee.com.br"} or not shopee_listing_source(page_url):
             raise HTTPException(400, "Shopee 商品卡片必须来自公开的分类或搜索页")
     elif parsed_url.path == PAGE_PRODUCT_SOURCE:
@@ -1040,6 +1101,8 @@ async def capture_from_chrome(request: Request):
     if not isinstance(payload, dict):
         raise HTTPException(400, "响应内容不是 JSON 对象")
     refresh_products = body.get("refresh_products") is True and parsed_url.path != PAGE_PRODUCT_SOURCE
+    if platform in amazon.MARKETS:
+        refresh_products = True
     result = import_payload(
         payload, f"Chrome采集助手/{platform}", source_url, page_url=page_url, skip_existing=not refresh_products,
         browser_time=body.get("captured_at"), category_context=body.get("category_context"),
@@ -1189,7 +1252,7 @@ def system_info():
     return {
         "version": APP_VERSION,
         "database": str(DB_PATH),
-        "connectors": {"shopee": "Chrome采集助手可用", "shein": "Chrome采集助手可用", "mercadolivre": "待开发"},
+        "connectors": {"amazon_br": "公开商品选品", "shopee": "Chrome采集助手可用", "shein": "Chrome采集助手可用", "mercadolivre": "待开发"},
         "features": ["公开页面商品自动识别", "公开售价自动同步和历史记录", "Shopee/SHEIN 列表批量采集", "标准品类与手动改类", "Shopee 商品缩略图与历史补图", "SHEIN 自动滚动翻页", "暂停续采", "风控页安全停止", "静默伴随启动", "销量口径切换", "销量上下限", "数据可信度", "选品参考分", "收藏备注", "单品评论自动采集", "评论关键词", "评论本机中文翻译"],
     }
 

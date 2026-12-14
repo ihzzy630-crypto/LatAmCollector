@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Leida</title>
-  <link rel="stylesheet" href="/static/app.css?v=0.10.25">
-  <script src="/static/app.js?v=0.10.25" defer></script>
+  <link rel="stylesheet" href="/static/app.css?v=0.10.31">
+  <script src="/static/app.js?v=0.10.31" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">跳到内容</a>
@@ -20,6 +20,7 @@
       <nav class="navigation" aria-label="主导航">
         <a href="?page=dashboard" data-route data-page="dashboard" aria-current="page">经营概览</a>
         <a href="?page=products" data-route data-page="products">选品雷达</a>
+        <a href="?page=batch" data-route data-page="batch">批量采集</a>
         <a href="?page=reviews" data-route data-page="reviews">评论洞察</a>
         <a href="?page=tasks" data-route data-page="tasks">任务中心</a>
         <a href="?page=sources" data-route data-page="sources">采集助手</a>
@@ -97,9 +98,9 @@
         <div class="product-primary">
           <div class="search-box">
             <svg aria-hidden="true" width="16" height="16" viewBox="0 0 20 20" stroke="currentColor" stroke-width="1.8" fill="none"><circle cx="8" cy="8" r="6"/><path d="m13 13 5 5"/></svg>
-            <input id="q" type="search" aria-label="商品或店铺" placeholder="搜索商品或店铺" aria-keyshortcuts="Control+K">
+            <input id="q" type="search" aria-label="商品或店铺" placeholder="搜索商品、店铺或 ASIN" aria-keyshortcuts="Control+K">
           </div>
-          <select id="platform" aria-label="平台"><option value="">全部平台</option><option value="shopee">Shopee</option><option value="shein">SHEIN</option></select>
+          <select id="platform" aria-label="平台"><option value="">全部平台</option><option value="shopee">Shopee</option><option value="shein">SHEIN</option><option value="amazon_br">Amazon 巴西</option><optgroup id="bsr-options" label="Amazon BSR 畅销榜" hidden></optgroup></select>
           <select id="category" aria-label="品类"><option value="">全部分类</option></select>
           <label class="num-control" for="min-price">最低价 R$<input id="min-price" type="number" min="0" step="any" value="32" placeholder="不限"></label>
           <label class="num-control" for="min-sales"><span id="min-sales-label">最低月销</span><input id="min-sales" type="number" min="0" value="1000" placeholder="不限"></label>
@@ -147,7 +148,7 @@
             </label>
             <label class="inline-control" for="sort-by">排序
               <select id="sort-by">
-                <option value="monthly_sold">月销量</option><option value="historical_sold">累计销量</option>
+                <option id="bsr-order" value="bsr" hidden>BSR 名次 ↑</option><option value="monthly_sold">月销量</option><option value="historical_sold">累计销量</option>
                 <option value="growth">本次销量变化</option><option value="opportunity">选品参考分</option>
                 <option value="newest">最新上架</option><option value="first_seen">首次入库</option><option value="rating">评分</option><option value="reviews">评论数</option>
                 <option value="price">价格</option><option value="updated">最近采集</option>
@@ -181,6 +182,16 @@
       </section>
     </section>
 
+    <section id="batch" class="page" aria-label="批量采集" hidden>
+      <div class="batch-bar">
+        <button class="btn secondary" id="batch-back" type="button">← 返回选品雷达</button>
+        <strong>巴西站 · Shopee / Amazon</strong>
+        <span class="muted">切换栏目可继续采集，请保留此标签页</span>
+        <a data-route data-discovery href="?page=products&amp;discovery=recent">查看新入库 →</a>
+      </div>
+      <p class="panel" id="batch-help" role="status">正在连接 Leida 助手…</p>
+      <div id="batch-host"></div>
+    </section>
     <section id="reviews" class="page" aria-labelledby="page-title" hidden>
       <section id="review-picker" aria-labelledby="review-picker-title" hidden>
         <div class="results-toolbar">
@@ -295,6 +306,11 @@
           <p>浏览时自动识别首页、店铺、活动和详情页商品。分类和搜索结果支持批量翻页。</p>
           <a class="text-link" href="https://shopee.com.br/" target="_blank" rel="noreferrer">打开 Shopee <span aria-hidden="true">↗</span></a>
         </section>
+        <section class="panel service-card platform-card">
+          <h2>Amazon 巴西</h2>
+          <p>在公开搜索页或商品页点击助手的「采集本页」，也可在批量采集添加葡语关键词。</p>
+          <a class="text-link" href="https://www.amazon.com.br/" target="_blank" rel="noreferrer">打开 Amazon <span aria-hidden="true">↗</span></a>
+        </section>
         <section class="panel service-card platform-card shein-card">
           <h2>SHEIN 巴西</h2>
           <p>浏览时自动识别商品卡片、商品详情和推荐商品。商品列表支持滚动和分页。</p>
@@ -309,7 +325,7 @@
         <div class="panel-head"><h2>连接 Chrome 助手</h2></div>
         <ol class="panel-body setup-list">
           <li>在 <code>chrome://extensions</code> 开启开发者模式，加载安装目录中的 <code>chrome_extension</code> 文件夹。</li>
-          <li>打开或刷新 Shopee 或 SHEIN 商品列表。确认助手显示「本地平台运行中」。</li>
+          <li>打开或刷新 Shopee、SHEIN 或 Amazon 商品列表。确认助手显示「本地平台运行中」。</li>
           <li>在 Shopee 点击「自动翻页采集」，或在 SHEIN 点击「一键采集当前商品列表」。</li>
         </ol>
       </section>
@@ -379,6 +395,12 @@
     </header>
     <div class="panel-body">
       <p class="muted editor-product" id="price-history-product"></p>
+      <section id="amazon-history" hidden>
+        <h3>近月购买人数 · 公开估算档位</h3>
+        <p class="muted small">按巴西利亚日期保留每天最后一次可见档位。各次统计周期重叠，不可相加。</p>
+        <div style="max-height:190px;overflow:auto"><table><thead><tr><th>采集日期</th><th>近月购买人数</th></tr></thead>
+        <tbody id="amazon-history-rows"></tbody></table></div>
+      </section>
       <p class="price-history-latest" id="price-history-latest" role="status"></p>
       <section id="price-monthly" aria-labelledby="price-monthly-title" hidden>
         <div class="price-monthly-head">

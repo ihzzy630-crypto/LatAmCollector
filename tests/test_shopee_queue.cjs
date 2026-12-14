@@ -247,3 +247,42 @@ test("Verification redirects pause before the bridge responds, including pending
   }
   checkVerification({ url: rootUrl + "?next=/verify/traffic" });
 });
+
+test("Stopping a verification hold releases the entry without discarding progress", () => {
+  const state = makeState(listingEntry(rootUrl), listingEntry(childUrl));
+  Object.assign(state, { status: "paused", needsReview: true, currentKey: state.entries[1].key, runId: "old" });
+  Object.assign(state.entries[0], { status: "done", saved: 12 });
+  Object.assign(state.entries[1], { status: "paused", pages: ["recorded"], saved: 6 });
+  globalThis.LatAmQueue.stopQueue(state);
+  globalThis.LatAmQueue.stopQueue(state);
+  assert.equal(state.status, "stopped");
+  assert.equal(state.currentKey, "");
+  assert.equal(state.needsReview, false);
+  assert.equal(state.runId, undefined);
+  assert.deepEqual(state.entries.map(e => [e.status,e.saved]), [["done",12],["queued",6]]);
+  assert.deepEqual(state.entries[1].pages, ["recorded"]);
+});
+
+for (const phase of ["arrive", "read", "next", "addChildren"]) {
+  test("Stop interrupts pending " + phase + " and ignores late replies", { timeout: 1500 }, async () => {
+    const state = makeState(listingEntry(rootUrl), listingEntry(childUrl));
+    const controller = new AbortController();
+    let release;
+    const snapshots = [];
+    const io = {
+      arrive: async () => {}, read: async () => makeReceipt("first"), next: async () => false,
+      addChildren: async () => {}, save: async () => snapshots.push(state.status),
+      [phase]: () => new Promise(resolve => {
+        release = resolve;
+        queueMicrotask(() => controller.abort("stop"));
+      })
+    };
+    await runQueue(state, io, controller.signal);
+    assert.equal(snapshots.at(-1), "stopped");
+    assert.equal(state.entries[1].status, "queued");
+    const saved = JSON.stringify(state);
+    release(makeReceipt("late"));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(JSON.stringify(state), saved);
+  });
+}

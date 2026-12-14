@@ -600,3 +600,11 @@ code { background: var(--accent-soft); color: var(--accent); border-radius: 4px;
   .product-grid, .product-primary { grid-template-columns: minmax(0, 1fr); }
   #app-version { display: none; }
 }
+
+.batch-bar { display:flex; align-items:center; flex-wrap:wrap; gap:12px; margin-bottom:12px; }
+.batch-bar a { margin-left:auto; }
+#batch-host iframe { display:block; width:100%; height:calc(100dvh - 132px); min-height:420px; border:0; }
+#batch-help { padding:20px; }
+
+.bsr-rank { color:#784011; background:#fff4df; padding:3px 6px; border-radius:4px; font-size:13px; margin:4px 0; }
+.product-card .bsr-rank { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }

@@ -3,7 +3,7 @@
 const byId = id => document.getElementById(id);
 const quantity = new Intl.NumberFormat("zh-CN");
 const number = value => quantity.format(Number(value || 0));
-const platformName = value => ({ shopee: "Shopee", shein: "SHEIN", mercadolivre: "Mercado Livre" })[value] || value;
+const platformName = value => value?.startsWith("amazon_bsr:") ? byId("platform").selectedOptions[0]?.textContent : ({ amazon_br: "Amazon 巴西", shopee: "Shopee", shein: "SHEIN", mercadolivre: "Mercado Livre" })[value] || value;
 const money = value => Number(value) > 0 ? "R$ " + Number(value).toFixed(2) : "—";
 const shortDate = value => value ? String(value).slice(0, 10) : "—";
 const dateTime = new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "short", hourCycle: "h23" });
@@ -13,7 +13,7 @@ const priceDateTime = new Intl.DateTimeFormat("zh-CN", {
 const escapeCharacters = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 const escapeHtml = value => String(value ?? "").replace(/[&<>"']/g, char => escapeCharacters[char]);
 const titles = {
-  dashboard: "经营概览", products: "选品雷达", reviews: "评论洞察", tasks: "任务中心",
+  batch: "批量采集", dashboard: "经营概览", products: "选品雷达", reviews: "评论洞察", tasks: "任务中心",
   sources: "采集助手", import: "数据导入", exports: "导出中心", logs: "运行日志"
 };
 const categorySource = { platform: "平台品类", title: "按商品标题分类", legacy: "历史品类", manual: "手动分类", unknown: "待整理" };
@@ -261,7 +261,15 @@ function updateSalesLabel() {
 function applyPlatformPreset() {
   const platform = byId("platform").value;
   byId("category").value = "";
-  if (platform === "shein" || platform === "shopee") {
+  const ranked = platform.startsWith("amazon_bsr:");
+  byId("bsr-order").hidden = !ranked;
+  if (!ranked && byId("sort-by").value === "bsr") byId("sort-by").value = "monthly_sold";
+  if (platform === "amazon_br" || ranked) {
+    byId("min-sales").value = "0";
+    byId("min-price").value = "0";
+    byId("sales-metric").value = "monthly";
+    byId("sort-by").value = ranked ? "bsr" : "first_seen";
+  } else if (platform === "shein" || platform === "shopee") {
     const metric = platform === "shein" ? "historical" : "monthly";
     byId("sales-metric").value = metric;
     if (!products.discovery) {
@@ -441,6 +449,9 @@ function salesMarkup(product, key, showText = false) {
     const label = key === "monthly" && product.platform === "shein" ? "未公开" : "暂无数据";
     return `<span class="sale-number muted small">${label}</span>`;
   }
+  if (product.platform === "amazon_br" && key === "monthly" && value) {
+    return '<strong title="过去一个月购买人数估算档位">' + number(value) + '+</strong>';
+  }
   const badge = quality === "估算" ? '<span class="pill warn">估算</span>' : "";
   const detail = showText && text ? `<span class="sale-detail">${escapeHtml(text)}</span>` : "";
   return `<span class="sale-number"><strong>${number(value)}</strong>${badge}</span>${detail}`;
@@ -470,11 +481,19 @@ function productEditButtons(product) {
     <button type="button" class="text-button" data-product="${product.id}" data-product-action="note">备注</button>`;
 }
 
+function rankBadge(product, all = false) {
+  return (product.bsr || []).slice(0, all ? undefined : 1).map(row => {
+    const label = escapeHtml(row.label);
+    const date = escapeHtml(localTimestamp(row.observed_at, priceDateTime));
+    return `<div class="bsr-rank" title="${label} · 最近记录 ${date}"><b>BSR #${Number(row.position)}</b> ${label}${all ? " · " + date : ""}</div>`;
+  }).join("");
+}
+
 function productPrice(product) {
   const changed = product.price_delta ? `<span class="cell-detail">${priceChange(product.price_delta)}</span>` : "";
   return `<div class="product-price">
     <span class="price">${money(product.price)}</span>${changed}
-    <button type="button" class="text-button price-record-button" data-product="${product.id}" data-product-action="price">价格记录</button>
+    <button type="button" class="text-button price-record-button" data-product="${product.id}" data-product-action="price">${product.platform === "amazon_br" ? "月购与价格" : "价格记录"}</button>
   </div>`;
 }
 
@@ -569,7 +588,7 @@ function drawProductTrend(canvas, trend) {
 }
 
 function productCard(product, index) {
-  const shop = escapeHtml(product.shop_name || "店铺未知");
+  const shop = escapeHtml(product.platform === "amazon_br" ? "ASIN " + product.item_id : product.shop_name || "店铺未知");
   const date = product.listed_at_brazil;
   const dateText = date ? `<time datetime="${escapeHtml(date)}" title="${escapeHtml(listingLabel(product))} · 巴西利亚时间">${escapeHtml(shortDate(date))} 上架</time>` : "";
   return `<article class="panel product-card">
@@ -577,10 +596,13 @@ function productCard(product, index) {
     <div class="card-content">
       ${productTitle(product, true)}
       <div class="card-meta">${platformTag(product.platform)}<span class="shop-line" title="${shop}">${shop}</span></div>
+      ${rankBadge(product)}
       <div class="card-price-line"><strong class="price">${money(product.price)}</strong>${platformRating(product)}</div>
       <div class="card-sales">
-        <div>月销 ${salesMarkup(product, "monthly")}</div>
-        <div>累计 ${salesMarkup(product, "historical")}</div>
+        <div>${product.platform === "amazon_br" ? "月购约" : "月销"} ${salesMarkup(product, "monthly")}</div>
+        ${product.platform === "amazon_br"
+          ? `<button type="button" class="text-button" data-product="${product.id}" data-product-action="price">月购历史</button>`
+          : `<div>累计 ${salesMarkup(product, "historical")}</div>`}
       </div>
       ${dateText ? `<div class="card-date muted">${dateText}</div>` : ""}
       ${products.discovery === "growth" ? `<div class="card-growth">近 7 天 ${growthEvidence(product)}</div>` : ""}
@@ -603,8 +625,9 @@ async function showProductQuickDetails(product) {
     <div class="card-meta">${platformTag(product.platform)}${collectionBadge(product)}${productCategory(product)}</div>
     <p class="muted small">${escapeHtml([product.shop_name, product.shop_location].filter(Boolean).join(" · "))}</p>
     ${productPrice(product)}
+    ${rankBadge(product,true)}
     <dl class="card-facts">
-      <div><dt>商品 ID</dt><dd>${escapeHtml(product.item_id)}</dd></div>
+      <div><dt>${product.platform === "amazon_br" ? "ASIN" : "商品 ID"}</dt><dd>${escapeHtml(product.item_id)}</dd></div>
       <div><dt>上架时间</dt><dd>${escapeHtml(listingLabel(product))}</dd></div>
       <div><dt>估算累计销额</dt><dd>${estimatedTurnover(product, "historical")}</dd></div>
       <div><dt>估算月销额</dt><dd>${estimatedTurnover(product, "monthly")}</dd></div>
@@ -625,7 +648,7 @@ async function showProductQuickDetails(product) {
 }
 
 function productRow(product, metric) {
-  const shop = escapeHtml(product.shop_name || "店铺未知");
+  const shop = escapeHtml(product.platform === "amazon_br" ? "ASIN " + product.item_id : product.shop_name || "店铺未知");
   return `<tr>
     <td><div class="table-product">${productImage(product, "thumb")}
       <div>
@@ -635,7 +658,7 @@ function productRow(product, metric) {
         ${product.note ? `<span class="cell-detail product-row-note" title="${escapeHtml(product.note)}">备注 · ${escapeHtml(product.note)}</span>` : ""}
       </div>
     </div></td>
-    <td>${productCategory(product)}
+    <td>${productCategory(product)}${rankBadge(product)}
       <span class="cell-detail" title="巴西利亚时间">${escapeHtml(listingLabel(product))}</span></td>
     <td>${productPrice(product)}</td>
     <td>${salesMarkup(product, "monthly", true)}</td><td>${salesMarkup(product, "historical", true)}</td>
@@ -721,6 +744,12 @@ async function loadProducts(page = 1, { focusFirst = false, reuseFacets = false 
     products.page = data.page;
     products.pages = updatePager("product", data);
     products.items = data.items;
+    const boards = byId("bsr-options");
+    const selectedPlatform = byId("platform").value;
+    boards.replaceChildren(...(data.boards || []).map(b => new Option("BSR · " + b.label, "amazon_bsr:" + b.board)));
+    boards.hidden = !boards.children.length;
+    byId("platform").value = selectedPlatform;
+    byId("bsr-order").hidden = !selectedPlatform.startsWith("amazon_bsr:");
     products.metric = params.get("sales_metric");
     byId("product-total").textContent = `${number(data.total)} 件商品`;
     renderProductFilterSummary(params);
@@ -832,6 +861,9 @@ function renderPriceChart(history) {
 async function showPriceHistory(product) {
   const dialog = byId("price-history");
   const request = ++priceHistoryRequest;
+  const amazon = product.platform === "amazon_br";
+  byId("price-history-title").textContent = amazon ? "月购与价格记录" : "价格记录";
+  byId("amazon-history").hidden = true;
   byId("price-history-product").textContent = product.title;
   byId("price-history-latest").textContent = "正在读取价格记录…";
   for (const id of ["price-history-chart", "price-monthly", "price-events", "price-history-empty"]) byId(id).hidden = true;
@@ -840,6 +872,12 @@ async function showPriceHistory(product) {
   try {
     const data = await api(`/api/products/${product.id}/price-history`);
     if (request !== priceHistoryRequest || !dialog.open) return;
+    if (amazon) {
+      byId("amazon-history-rows").innerHTML = (data.badges || []).map(row =>
+        `<tr><td>${escapeHtml(row.observed_day)}</td><td>${number(row.threshold)}+</td></tr>`
+      ).join("") || '<tr><td colspan="2">尚未采集到公开月购档位</td></tr>';
+      byId("amazon-history").hidden = false;
+    }
     const checked = data.price_checked_at ? ` · 最近采集 ${localTimestamp(data.price_checked_at, priceDateTime)}` : "";
     byId("price-history-latest").textContent = `当前记录价 ${money(data.price)}${checked}`;
     monthlyPrices = new Map((data.months || []).map(entry => [entry.month, entry]));
@@ -1221,7 +1259,7 @@ async function showReviews() {
   loadReviewProduct();
   loadReviews(reviews.page);
   try {
-    if (!reviewTools) ({ reviewTools } = await import("./review_tools.js?v=0.10.25"));
+    if (!reviewTools) ({ reviewTools } = await import("./review_tools.js?v=0.10.31"));
     if (currentPage === "reviews" && id === reviews.scope) reviewTools.show(id);
   } catch {
     byId("review-translation-status").textContent = "评论工具加载失败，请刷新页面";
@@ -1241,11 +1279,43 @@ const pageLoaders = {
   logs: loadLogs
 };
 
+let batchReturn = null;
+let batchTimer;
+let lastRoute = location.href;
+function toggleBatch(show) {
+  clearTimeout(batchTimer);
+  if (show) {
+    byId("batch-back").textContent = "← 返回" + (titles[batchReturn?.page] || "选品雷达");
+    batchTimer = setTimeout(() => {
+      byId("batch-help").textContent = "未连接助手。请在 chrome://extensions 重新加载 Leida 助手，再刷新本页。";
+    }, 2500);
+  }
+  window.dispatchEvent(new Event(show ? "leida-batch-show" : "leida-batch-hide"));
+}
+window.addEventListener("leida-batch-ready", () => {
+  clearTimeout(batchTimer);
+  byId("batch-help").hidden = true;
+});
+window.addEventListener("leida-batch-open", () => {
+  if (currentPage !== "batch") navigate("?page=batch");
+});
+byId("batch-back").onclick = () => {
+  if (history.state?.fromLeida && batchReturn) history.back();
+  else { batchReturn = null; navigate("?page=products"); }
+};
+
 function renderRoute({ focus = false } = {}) {
+  const previous = currentPage;
   const params = new URLSearchParams(location.search);
   const requested = params.get("page");
   currentPage = Object.hasOwn(titles, requested) ? requested : "dashboard";
-  if (currentPage === "products") applyProductEntry(params);
+  if (currentPage === "batch" && previous !== "batch") {
+    batchReturn = lastRoute === location.href ? null : { page: previous, url: lastRoute, y: scrollY };
+  }
+  const restore = previous === "batch" && currentPage === "products" &&
+    batchReturn?.page === "products" && batchReturn.url === location.href && products.items.length > 0;
+  lastRoute = location.href;
+  if (currentPage === "products" && !restore) applyProductEntry(params);
   if (currentPage === "reviews") {
     const scope = params.get("product") ?? "";
     resetReviewScope(/^[1-9]\d{0,17}$/.test(scope) ? scope : "");
@@ -1257,7 +1327,7 @@ function renderRoute({ focus = false } = {}) {
   });
   const title = byId("page-title");
   title.textContent = titles[currentPage];
-  const ownSearch = currentPage === "products" || currentPage === "reviews";
+  const ownSearch = currentPage === "batch" || currentPage === "products" || currentPage === "reviews";
   byId("page-header").classList.toggle("visually-hidden", ownSearch);
   byId("workspace-search").hidden = ownSearch;
   document.title = titles[currentPage] + " · Leida";
@@ -1270,10 +1340,16 @@ function renderRoute({ focus = false } = {}) {
     reviewPicker.controller?.abort();
     ++reviews.request;
   }
-  if (currentPage !== "products") {
+  if (currentPage !== "products" && currentPage !== "batch") {
     ++products.request;
     products.controller?.abort();
     products.facetController?.abort();
+  }
+  if (currentPage === "batch" || previous === "batch") toggleBatch(currentPage === "batch");
+  if (restore) {
+    observeImages(byId(products.view === "cards" ? "product-cards" : "product-rows"));
+    window.scrollTo(0, batchReturn.y);
+    return;
   }
   const loading = pageLoaders[currentPage]?.();
   if (focus) {
@@ -1304,7 +1380,13 @@ function setDisclosure(button, expanded) {
 
 function navigate(href) {
   const url = new URL(href, location.href);
-  if (location.href !== url.href) history.pushState(null, "", url.href);
+  if (currentPage === "batch" && url.search === "?page=products" && batchReturn?.page === "products") {
+    return byId("batch-back").click();
+  }
+  if (location.href !== url.href) {
+    lastRoute = location.href;
+    history.pushState(url.search === "?page=batch" ? { fromLeida: true } : null, "", url.href);
+  }
   renderRoute({ focus: true });
 }
 

@@ -12,7 +12,9 @@ async function refreshProducts(data, sender) {
   const target = (await chrome.storage.session.get(key))[key];
   if (target?.tabId !== sender.tab.id || target.listingKey !== listing.key) return false;
   const owner = await chrome.tabs.get(target.ownerTabId).catch(() => null);
-  return owner?.url === chrome.runtime.getURL("queue.html") &&
+  const validOwner = owner?.url === chrome.runtime.getURL("queue.html") ||
+    (target.embedded && owner?.url?.startsWith("http://127.0.0.1:8765/"));
+  return validOwner &&
     Boolean(queue.listingReceipt(data.source_url, data.page_url, data.payload));
 }
 
@@ -43,6 +45,11 @@ async function recordError(message) {
 }
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type === "LEIDA_BATCH_OWNER" && sender.url === chrome.runtime.getURL("queue.html") &&
+      sender.tab?.url?.startsWith("http://127.0.0.1:8765/")) {
+    sendResponse({ id: sender.tab.id });
+    return false;
+  }
   if (message?.type === "LATAM_BULK_STATUS") {
     (async () => {
       const data = message.data && typeof message.data === "object" ? message.data : {};
@@ -64,6 +71,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     try {
       const response = await fetch(API_URL, {
         method: "POST",
+        signal: message.data?.source_url?.endsWith("/__leida__/amazon/public") ? AbortSignal.timeout(20000) : undefined,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...message.data, refresh_products: await refreshProducts(message.data, sender) })
       });

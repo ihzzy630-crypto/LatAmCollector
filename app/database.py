@@ -83,6 +83,22 @@ def initialize() -> None:
                 UNIQUE(platform, shop_id, item_id)
             );
 
+            CREATE TABLE IF NOT EXISTS amazon_bsr (
+                product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+                board TEXT NOT NULL, label TEXT NOT NULL,
+                position INTEGER NOT NULL CHECK(position BETWEEN 1 AND 100),
+                observed_at TEXT NOT NULL,
+                PRIMARY KEY(product_id,board)
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS amazon_board_order ON amazon_bsr(board,position);
+            CREATE TABLE IF NOT EXISTS amazon_monthly_badges (
+                product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+                observed_day TEXT NOT NULL,
+                observed_at TEXT NOT NULL,
+                threshold INTEGER NOT NULL CHECK(threshold>0),
+                PRIMARY KEY(product_id, observed_day)
+            );
+
             CREATE TABLE IF NOT EXISTS product_sales_observations (
                 product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
                 observed_day TEXT NOT NULL,

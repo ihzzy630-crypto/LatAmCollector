@@ -119,6 +119,7 @@
     let added = 0;
     for (const item of state.entries) {
       expanded.push(item);
+      if (item.site) continue;
       item.discoveryMode = "all";
       for (const variant of discoveryEntries([item], "all")) {
         if (existing.has(variant.key)) continue;
@@ -142,9 +143,10 @@
   }
 
   function currentListingTask(tab) {
-    const listing = listingEntry(tab?.url);
+    const amazon = globalThis.LeidaAmazon?.entry(tab?.url);
+    const listing = ["search","bsr"].includes(amazon?.kind) ? amazon : listingEntry(tab?.url);
     if (!listing || !Number.isInteger(tab.id)) return null;
-    const entry = queuedEntry({ ...listing, url: tab.url });
+    const entry = queuedEntry(amazon ? listing : { ...listing, url: tab.url });
     return {
       status: "idle", message: "", entries: [entry], currentKey: entry.key,
       pageLimit: 0, includeChildren: false, needsReview: false, sourceTabId: tab.id
@@ -307,11 +309,41 @@
     }
   }
 
+  // Stop is terminal for this run, not destructive to the saved queue.
+  function stopQueue(state) {
+    for (const entry of state.entries) {
+      if (entry.status === "running" || entry.status === "paused") {
+        entry.status = "queued";
+        entry.message = "";
+      }
+    }
+    Object.assign(state, {
+      status: "stopped", currentKey: "", needsReview: false,
+      message: "已停止，不会自动继续。已入库商品和进度已保留，可移除入口或重新开始。"
+    });
+    delete state.runId;
+  }
+
+  // Chrome tab messages may never resolve after a page unload. Detach on
+  // cancellation and reject late results before any further side effects.
+  function interruptible(signal, action) {
+    signal.throwIfAborted();
+    return new Promise((resolve, reject) => {
+      const abort = () => reject(signal.reason);
+      signal.addEventListener("abort", abort, { once: true });
+      Promise.resolve().then(() => {
+        signal.throwIfAborted();
+        return action();
+      }).then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+    });
+  }
+
   async function runQueue(state, io, signal) {
     let current = null;
     state.status = "running";
     try {
-      // Entries discovered during browsing can be appended to this same array.
+      let pending = 0;
+      entries: // Entries discovered during browsing can be appended to this same array.
       for (const item of state.entries) {
         if (item.status === "done") continue;
         signal.throwIfAborted();
@@ -321,17 +353,28 @@
         item.status = "running";
         item.message = "打开商品列表";
         await io.save();
-        await io.arrive(item, resuming, state.needsReview);
+        await interruptible(signal, () => io.arrive(item, resuming, state.needsReview));
 
+        const recorded = new Set(item.pages);
         const visited = new Set();
         let previous = "";
         while (true) {
           signal.throwIfAborted();
-          const page = await io.read(item, previous);
+          const page = await interruptible(signal, () => io.read(item, previous));
           signal.throwIfAborted();
           state.needsReview = false;
           if (state.includeChildren && previous === "" && item.kind === "category") {
-            await io.addChildren(item);
+            await interruptible(signal, () => io.addChildren(item));
+            signal.throwIfAborted();
+          }
+          if (page.incomplete) {
+            item.status = "queued";
+            item.message = page.incomplete;
+            state.currentKey = "";
+            current = null;
+            pending++;
+            await io.save();
+            continue entries;
           }
           if (!page.count) {
             item.message = "此列表没有商品";
@@ -342,20 +385,22 @@
             break;
           }
           visited.add(page.fingerprint);
-          if (!item.pages.includes(page.fingerprint)) {
+          if (!recorded.has(page.fingerprint)) {
+            recorded.add(page.fingerprint);
             item.pages.push(page.fingerprint);
             item.saved += page.saved;
             item.added += page.added;
             item.skipped = (item.skipped || 0) + (page.skipped || 0);
           }
           item.message = `已处理第 ${item.pages.length} 页`;
-          await io.save();
           if (state.pageLimit > 0 && item.pages.length >= state.pageLimit) {
             item.message = "达到本入口页数设置";
             break;
           }
+          await io.save();
+          const advanced = await interruptible(signal, () => io.next(item, page));
           signal.throwIfAborted();
-          if (!(await io.next(item, page))) {
+          if (!advanced) {
             item.message = "已到可用分页末尾";
             break;
           }
@@ -366,8 +411,9 @@
         current = null;
         await io.save();
       }
-      state.status = "done";
-      state.message = "队列已完成";
+      signal.throwIfAborted();
+      state.status = pending ? "paused" : "done";
+      state.message = pending ? `其余任务已处理，${pending} 个榜单未加载完整，点击继续补采。` : "队列已完成";
     } catch (error) {
       state.status = "paused";
       state.needsReview ||= error.needsReview === true;
@@ -377,11 +423,13 @@
         current.message = state.message;
       }
     }
+    if (signal.aborted && signal.reason === "stop") stopQueue(state);
+    delete state.runId;
     await io.save();
   }
 
   globalThis.LatAmQueue = {
     HOME, CURRENT_TASK_PREFIX, REFRESH_TARGET_KEY, CARD_SOURCE, publicShopeeUrl, checkVerification, listingEntry, keywordEntry, discoveryEntries,
-    queuedEntry, completeSorts, currentListingTask, categoryLinks, listingReceipt, listingCards, listingPagination, QueuePause, runQueue
+    queuedEntry, completeSorts, currentListingTask, categoryLinks, listingReceipt, listingCards, listingPagination, QueuePause, stopQueue, runQueue
   };
 })();
