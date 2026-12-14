@@ -131,7 +131,11 @@ jobs:
           if-no-files-found: ignore
 
   publish:
-    if: github.event_name == 'workflow_dispatch' && inputs.publish_release && github.ref == 'refs/heads/main'
+    # Scheduled releases use a dedicated, versioned main-branch commit.
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      ((github.event_name == 'workflow_dispatch' && inputs.publish_release) ||
+       (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[publish-windows] v')))
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -147,12 +151,18 @@ jobs:
       - name: Publish verified installer
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_MESSAGE: ${{ github.event.head_commit.message }}
           PREVIEW: ${{ inputs.preview }}
           CLEANUP_OLD_RELEASES: ${{ inputs.cleanup_old_releases }}
         run: |
           set -euo pipefail
           test -f dist/Leida.exe
           version="$(jq -er .version chrome_extension/manifest.json)"
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            [[ "$RELEASE_MESSAGE" == "[publish-windows] v$version" ]]
+            PREVIEW=false
+            CLEANUP_OLD_RELEASES=false
+          fi
           helper="dist/Leida.zip"
           zip -q -X -r "$helper" chrome_extension
           unzip -tq "$helper"
