@@ -8,6 +8,7 @@
   const reviews = globalThis.LatAmReviews;
   const productCards = globalThis.LatAmProductCards;
   let pageStatus = null;
+  let salesReading = null;
   let listReceipt = null;
   let listSequence = 0;
   let retryCapture = null;
@@ -74,6 +75,11 @@
         result = response.result;
         products = Number(response.result?.products) || 0;
         skipped = Number(response.result?.skipped_products) || 0;
+        if (result?.platform === "shopee" && result.sales_counts && products && pageUrl) {
+          const source = capture.source_url.includes("__latam_collector_dom__") ? "页面卡片" :
+            /pdp\/get_pc|item\/get/.test(capture.source_url) ? "详情响应" : "列表响应";
+          salesReading = { ...result.sales_counts, source, products, page:pageUrl.split("#")[0] };
+        }
         if (reviewReceipt) {
           reviewReceipt.batch = response.result?.review_batch;
           reviewReceipt.phase = reviewReceipt.batch ? "saved" : "unlinked";
@@ -226,7 +232,8 @@
       if (status?.status === "idle" && queue.listingCards(document, location.href).items.length) {
         status = { platform: "shopee", status: "ready", message: "已识别公开商品卡片" };
       }
-      sendResponse({ ok: status !== null, status: status && { ...status, recognition: observationForTab() } });
+      sendResponse({ ok: status !== null, status: status && { ...status, recognition: observationForTab(),
+        salesReading: salesReading?.page === location.href.split("#")[0] ? salesReading : null } });
       return false;
     }
     if (message?.type === "LATAM_QUEUE_STATUS") {

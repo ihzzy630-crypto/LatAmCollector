@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Leida</title>
-  <link rel="stylesheet" href="/static/app.css?v=0.10.31">
-  <script src="/static/app.js?v=0.10.31" defer></script>
+  <link rel="stylesheet" href="/static/app.css?v=0.10.35">
+  <script src="/static/app.js?v=0.10.35" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">跳到内容</a>
@@ -386,6 +386,21 @@
       <button type="button" class="btn secondary small" data-close="product-quick-details">关闭</button>
     </header>
     <div class="panel-body" id="product-quick-details-body"></div>
+  </dialog>
+
+  <dialog id="sales-history" class="editor price-history" aria-labelledby="sales-title">
+    <header class="panel-head"><h2 id="sales-title">Shopee 销量历史</h2>
+      <button type="button" class="btn secondary small" data-close="sales-history">关闭</button>
+    </header>
+    <div class="panel-body">
+      <p class="muted editor-product" id="sales-name"></p>
+      <div class="segmented" id="sales-switch" aria-label="销量口径">
+        <button type="button" data-series="historical">累计销量</button>
+        <button type="button" data-series="monthly">近月销量</button>
+      </div>
+      <div id="sales-body" aria-live="polite"></div>
+      <p class="muted small">Shopee 明细为巴西利亚时间，趋势按 UTC 日期汇总。仅记录本机采集到的销量快照。橙点为估算值，缺失日期不补零。</p>
+    </div>
   </dialog>
 
   <dialog id="price-history" class="editor price-history" aria-labelledby="price-history-title">

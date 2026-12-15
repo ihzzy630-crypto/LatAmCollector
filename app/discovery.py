@@ -51,12 +51,20 @@ def window_start() -> str:
 def record_sale(
     db: sqlite3.Connection, product_id: int, stamp: str, sold: int, estimated: int,
 ) -> None:
+    record_counter(db, product_id, stamp, sold, estimated, monthly=False)
+
+
+def record_counter(db, product_id, stamp, sold, estimated, *, monthly):
+    table = "product_monthly_observations" if monthly else "product_sales_observations"
     db.execute(
-        """INSERT INTO product_sales_observations(
+        f"""INSERT INTO {table}(
                product_id, observed_day, estimated, first_at, first_sold, last_at, last_sold
            ) VALUES (?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(product_id, observed_day, estimated) DO UPDATE SET
-               last_at=excluded.last_at, last_sold=excluded.last_sold""",
+               first_sold=CASE WHEN excluded.first_at<first_at THEN excluded.first_sold ELSE first_sold END,
+               last_sold=CASE WHEN excluded.last_at>last_at THEN excluded.last_sold ELSE last_sold END,
+               first_at=min(first_at,excluded.first_at), last_at=max(last_at,excluded.last_at)
+           WHERE excluded.first_at<first_at OR excluded.last_at>last_at""",
         (product_id, stamp[:10], estimated, stamp, sold, stamp, sold),
     )
 

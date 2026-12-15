@@ -157,6 +157,12 @@ async function refresh() {
   if (tabStatus?.status === "blocked") pageMessage = "采集已暂停";
   else if (tabStatus?.recognition?.found) pageMessage = "已识别商品";
   setStatus("page", pageMessage, pageReady && tabStatus?.status !== "blocked");
+  const sales = tabStatus?.salesReading;
+  document.getElementById("sales-reading").hidden = !sales;
+  if (sales) {
+    document.getElementById("sales-source").textContent = sales.source + " · " + sales.products + " 件";
+    document.getElementById("sales-fields").textContent = `有累计 ${sales.historical} 件 · 有月销 ${sales.monthly} 件`;
+  }
   const recognition = tabStatus?.recognition;
   document.getElementById("recognition-row").hidden = !recognition?.found || tabStatus.status === "blocked";
   if (recognition?.found) {

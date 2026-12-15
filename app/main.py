@@ -24,7 +24,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import amazon, image_cache, review_translation
+from . import amazon, image_cache, review_translation, sales_probe
 from .categories import CATEGORY_GROUPS, CATEGORY_ORIGIN_RANK, CATEGORIES, classify_stored_product
 from .collection_categories import (
     attach_collection_paths, collection_facets, collection_path, remember_category_context, save_collection_path,
@@ -32,7 +32,7 @@ from .collection_categories import (
 from .database import DB_PATH, add_log, connect, initialize, normalize_existing_categories
 from .discovery import (
     GROWTH_CATALOG, PAGE_PRODUCT_SOURCE, SHEIN_CARD_SOURCE, SHOPEE_CARD_SOURCE, STOREFRONT_HOSTS,
-    public_storefront_page, record_sale, shopee_listing_source, window_start,
+    public_storefront_page, record_counter, shopee_listing_source, window_start,
 )
 from .parser import detect_platform, parse_products, parse_reviews
 from .price_tracking import monthly_price_history, observed_at, record_price, usable_price
@@ -44,7 +44,7 @@ from .review_capture import reconcile_review_identity, review_target
 PLATFORM_HOST = "127.0.0.1"
 PLATFORM_PORT = 8765
 PLATFORM_URL = f"http://{PLATFORM_HOST}:{PLATFORM_PORT}"
-APP_VERSION = "0.10.31"
+APP_VERSION = "0.10.35"
 
 
 def resource_path(relative: str) -> Path:
@@ -511,6 +511,49 @@ def product_thumbnail(product_id: int, request: Request, size: int = 480):
     return Response(content, media_type="image/webp", headers=headers)
 
 
+def legacy_monthly_sample(product):
+    """Read only a monthly counter backed by a saved Shopee response."""
+    if not product["raw_json"] or not product["imported_at"]:
+        return None
+    try:
+        raw = json.loads(product["raw_json"])
+        parsed = parse_products({"items": [raw]}, "shopee")[0]
+        if parsed.get("_monthly_available") and parsed["monthly_sold"] == product["monthly_sold"]:
+            stamp = datetime.fromisoformat(product["imported_at"])
+            stamp = stamp.replace(tzinfo=stamp.tzinfo or timezone.utc).astimezone(timezone.utc)
+            return dict(at=stamp.isoformat(timespec="microseconds"), value=product["monthly_sold"],
+                        estimated=bool(parsed["monthly_sold_estimated"]), legacy=True)
+    except (ValueError, IndexError, TypeError, AttributeError):
+        return None
+
+
+@app.get("/api/products/{product_id}/sales-history")
+def sales_history(product_id: int):
+    with connect() as db:
+        db.execute("BEGIN")
+        product = db.execute(
+            "SELECT monthly_sold,imported_at,raw_json FROM products "
+            "WHERE id=? AND platform='shopee'", (product_id,),
+        ).fetchone()
+        if not product:
+            raise HTTPException(404, "找不到 Shopee 商品")
+        series = {}
+        for metric, table in (("historical","product_sales_observations"),("monthly","product_monthly_observations")):
+            points = []
+            for row in db.execute(f"SELECT * FROM {table} WHERE product_id=?", (product_id,)):
+                for prefix in ("first","last"):
+                    if prefix == "last" and row["first_at"] == row["last_at"]:
+                        continue
+                    points.append(dict(at=row[prefix+"_at"], value=row[prefix+"_sold"], estimated=bool(row["estimated"])))
+            series[metric] = points
+        legacy = legacy_monthly_sample(product)
+        if legacy and not any(p["at"][:19] <= legacy["at"][:19] for p in series["monthly"]):
+            series["monthly"].append(legacy)
+    for points in series.values():
+        points.sort(key=lambda p:p["at"])
+    return series
+
+
 @app.get("/api/products/{product_id}/price-history")
 def price_history(product_id: int, limit: int = 60):
     with connect() as db:
@@ -831,6 +874,7 @@ def import_payload(
     new_products = updated_products = skipped_products = 0
     new_reviews = updated_reviews = 0
     price_changes = 0
+    sales_counts = {"historical": 0, "monthly": 0}
     saved_review_ids: set[str] = set()
     batch = None
     with connect() as db:
@@ -842,11 +886,13 @@ def import_payload(
         existing_columns = "id, dom_only, price, price_checked_at" if skip_existing else "*"
         for p in products_found:
             path = collection_path(platform, p["title"], p["raw_json"], page_url, category_context)
-            observed_sold = p["historical_sold"]
-            observed_estimated = p["historical_sold_estimated"]
-            comparable_sales = p.pop("_historical_observation", False)
-            sales_observation = bool(source_url and platform == "shopee" and not is_review_source and
-                                     comparable_sales and observed_sold >= 0)
+            counters = []
+            comparable = p.pop("_historical_observation", False)
+            if source_url and platform == "shopee" and not is_review_source:
+                for metric, available in (("historical", comparable), ("monthly", p.get("_monthly_available"))):
+                    if available:
+                        counters.append((metric, p[metric+"_sold"], p[metric+"_sold_estimated"]))
+                        sales_counts[metric] += 1
             price = None if is_review_source else usable_price(p["price"])
             if platform == "shein":
                 # A goods ID is shared by the card and detail response, even when only the latter gives a mall ID.
@@ -864,6 +910,8 @@ def import_payload(
                 if card_observation or not existing["dom_only"]:
                     save_collection_path(db, existing["id"], path)
                     price_changes += record_price(db, existing["id"], existing, price, price_stamp, price_source)
+                    for metric, sold, estimated in counters:
+                        record_counter(db, existing["id"], price_stamp, sold, estimated, monthly=metric=="monthly")
                     skipped_products += 1
                     continue
                 existing = db.execute("SELECT * FROM products WHERE id=?", (existing["id"],)).fetchone()
@@ -872,6 +920,13 @@ def import_payload(
             p.update(first_seen_at=captured_at, listing_source=listing_source, dom_only=int(card_observation), price=price or 0)
             if existing:
                 existing = dict(existing)
+                if platform == "shopee" and source_url and not is_review_source and not db.execute(
+                    "SELECT 1 FROM product_monthly_observations WHERE product_id=? LIMIT 1", (existing["id"],)
+                ).fetchone():
+                    legacy = legacy_monthly_sample(existing)
+                    if legacy and legacy["at"][:19] < price_stamp[:19]:
+                        record_counter(db, existing["id"], legacy["at"], legacy["value"],
+                                       int(legacy["estimated"]), monthly=True)
                 if platform == "shein" and existing["shop_id"] == "shein" and p["shop_id"] != "shein" and not card_observation:
                     db.execute("UPDATE products SET shop_id=? WHERE id=?", (p["shop_id"], existing["id"]))
                     db.execute(
@@ -971,8 +1026,8 @@ def import_payload(
                               VALUES (?, ?, ?, ?) ON CONFLICT(product_id, observed_day) DO UPDATE SET
                               observed_at=excluded.observed_at, threshold=excluded.threshold""",
                            (saved["id"], day, captured_at, p["monthly_sold"]))
-            if sales_observation:
-                record_sale(db, saved["id"], captured_at, observed_sold, observed_estimated)
+            for metric, sold, estimated in counters:
+                record_counter(db, saved["id"], price_stamp, sold, estimated, monthly=metric=="monthly")
         target = review_target(db, source_url, page_url, payload) if reviews_found and page_url else None
         for r in reviews_found:
             matches_target = target is not None and target.attach(r)
@@ -1026,6 +1081,7 @@ def import_payload(
         "new_products": new_products,
         "updated_products": updated_products,
         "skipped_products": skipped_products,
+        "sales_counts": sales_counts if platform == "shopee" and not is_review_source else None,
         "price_changes": price_changes,
         "new_reviews": new_reviews,
         "updated_reviews": updated_reviews,
@@ -1107,10 +1163,17 @@ async def capture_from_chrome(request: Request):
         payload, f"Chrome采集助手/{platform}", source_url, page_url=page_url, skip_existing=not refresh_products,
         browser_time=body.get("captured_at"), category_context=body.get("category_context"),
     )
+    if platform == "shopee":
+        sales_probe.record(parsed_url.path, payload)
     result["refresh_products"] = refresh_products
     result["platform"] = platform
     result["source_url"] = source_url
     return result
+
+
+@app.get("/api/shopee/sales-probe")
+def sales_probe_status():
+    return {"samples": list(sales_probe.recent.copy())}
 
 
 @app.get("/api/capture-status")

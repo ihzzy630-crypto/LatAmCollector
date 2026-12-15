@@ -153,6 +153,29 @@ def first_sale_count(*values: Any) -> int | None:
     return None
 
 
+def shopee_detail_count(payload, node):
+    # The PDP review summary belongs only to data.item, never to related items.
+    data = payload.get("data")
+    if not isinstance(data, dict) or data.get("item") is not node:
+        return None, None
+    review = data.get("product_review")
+    if not isinstance(review, dict) or review.get("display_global_sold") is True:
+        return None, None
+    meta = data.get("product_meta")
+    if isinstance(meta, dict) and meta.get("hide_sold_count"):
+        return None, None
+    text = review.get("historical_sold_display")
+    if not isinstance(text, str):
+        return None, None
+    match = re.fullmatch(r"\s*(\d{1,11}(?:[.,]\d{1,3})?)\s*(mil|k|mi|m)?\s*(\+)?\s*(?:vendidos?|sold)?\s*", text, re.I)
+    if not match:
+        return None, None
+    raw, suffix, plus = match.groups()
+    if not suffix and not plus and raw.isascii() and raw.isdigit():
+        return int(raw), text
+    return None, text
+
+
 def parse_shopee_products(payload: dict[str, Any]) -> list[dict[str, Any]]:
     products: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
@@ -181,6 +204,8 @@ def parse_shopee_products(payload: dict[str, Any]) -> list[dict[str, Any]]:
         monthly_text = (sold_info.get("monthly_sold_count_text") or sold_info.get("local_monthly_sold_count_text") or
                         data.get("monthly_sold_text") or (displayed_sales if displayed_monthly else None))
         historical_raw = first_sale_count(sold_info.get("historical_sold_count"), data.get("historical_sold"))
+        if historical_raw is None and not historical_text:
+            historical_raw, historical_text = shopee_detail_count(payload, node)
         published_history = bool(re.search(r"\d", str(historical_text or "")))
         comparable_history = historical_raw is not None or published_history
         if not comparable_history:

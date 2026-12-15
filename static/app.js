@@ -489,6 +489,10 @@ function rankBadge(product, all = false) {
   }).join("");
 }
 
+function salesButton(product) {
+  return product.platform === "shopee" ? `<button type="button" class="text-button sales-link" data-product="${product.id}" data-product-action="sales">销量历史</button>` : "";
+}
+
 function productPrice(product) {
   const changed = product.price_delta ? `<span class="cell-detail">${priceChange(product.price_delta)}</span>` : "";
   return `<div class="product-price">
@@ -604,6 +608,7 @@ function productCard(product, index) {
           ? `<button type="button" class="text-button" data-product="${product.id}" data-product-action="price">月购历史</button>`
           : `<div>累计 ${salesMarkup(product, "historical")}</div>`}
       </div>
+      ${salesButton(product)}
       ${dateText ? `<div class="card-date muted">${dateText}</div>` : ""}
       ${products.discovery === "growth" ? `<div class="card-growth">近 7 天 ${growthEvidence(product)}</div>` : ""}
       <div class="product-main-actions">
@@ -625,7 +630,7 @@ async function showProductQuickDetails(product) {
     <div class="card-meta">${platformTag(product.platform)}${collectionBadge(product)}${productCategory(product)}</div>
     <p class="muted small">${escapeHtml([product.shop_name, product.shop_location].filter(Boolean).join(" · "))}</p>
     ${productPrice(product)}
-    ${rankBadge(product,true)}
+    ${rankBadge(product,true)}${salesButton(product)}
     <dl class="card-facts">
       <div><dt>${product.platform === "amazon_br" ? "ASIN" : "商品 ID"}</dt><dd>${escapeHtml(product.item_id)}</dd></div>
       <div><dt>上架时间</dt><dd>${escapeHtml(listingLabel(product))}</dd></div>
@@ -660,7 +665,7 @@ function productRow(product, metric) {
     </div></td>
     <td>${productCategory(product)}${rankBadge(product)}
       <span class="cell-detail" title="巴西利亚时间">${escapeHtml(listingLabel(product))}</span></td>
-    <td>${productPrice(product)}</td>
+    <td>${productPrice(product)}${salesButton(product)}</td>
     <td>${salesMarkup(product, "monthly", true)}</td><td>${salesMarkup(product, "historical", true)}</td>
     <td>${products.discovery === "growth" ? growthEvidence(product) : delta(product[metric + "_sold_delta"])}</td>
     <td><strong class="score">${escapeHtml(product.opportunity_score)}</strong><span class="cell-detail">${escapeHtml(product.lifecycle)}</span></td>
@@ -856,6 +861,80 @@ function renderPriceChart(history) {
   });
   context.stroke();
   chart.setAttribute("aria-label", `价格走势，最低 ${money(minimum)}，最高 ${money(maximum)}`);
+}
+
+let salesRequest = 0;
+function salesTrend(rows, monthly) {
+  const points = [...new Map(rows.map(row => [row.at.slice(0,10),row])).values()];
+  if (points.length < 2) return "";
+  const start = points[0], end = points.at(-1);
+  const time = r => Date.parse(r.at.slice(0,10));
+  const x = r => 26 + 508*(time(r)-time(start))/(time(end)-time(start));
+  const max = Math.max(1,...rows.map(r=>r.value));
+  const y = r => 104-88*r.value/max;
+  const dots = rows.map(r=>`<circle cx="${x(r)}" cy="${y(r)}" r="4" fill="${r.estimated ? '#bf690e':'var(--accent)'}"><title>${r.at.slice(0,10)} · ${number(r.value)}</title></circle>`).join("");
+  let label = "增长率不可比";
+  if (start.value && ![start,end].some(r=>r.estimated)) {
+    const rate = 100*(end.value-start.value)/start.value;
+    label = `首末增长 ${rate>0?"+":""}${rate.toFixed(1)}%`;
+  }
+  const base = points.slice(0,-1).reverse().find(r=>time(end)-time(r)>=7*86400000);
+  const hot = monthly && base && time(end)-time(base)<=14*86400000 &&
+    ![base,end].some(r=>r.estimated) && base.value>0 &&
+    end.value>=50 && end.value>=base.value*1.5 && end.value-base.value>=20;
+  return `<p><b>${label}</b> · ${points.length} 个采样日${hot?" · <strong>爆款候选</strong>":""}</p>
+    <svg viewBox="0 0 560 134" width="100%" role="img" aria-label="销量采样趋势">
+    <path stroke="#cedbdf" d="M26 104H534"/>${dots}
+    <g font-size="12" fill="currentColor"><text x="20" y="127">${start.at.slice(0,10)}</text>
+    <text x="540" y="127" text-anchor="end">${end.at.slice(0,10)}</text></g></svg>
+    ${monthly?'<p class="muted small">爆款候选按末次月销 ≥ 50，较 7–14 天前最近一次有效对照增加 ≥ 20 件且增长 ≥ 50% 标记。仅供筛选。</p>':""}`;
+}
+
+
+async function showSalesHistory(product) {
+  const dialog = byId("sales-history"), body = byId("sales-body"), controls = byId("sales-switch");
+  const request = ++salesRequest;
+  byId("sales-name").textContent = product.title;
+  controls.hidden = true;
+  body.textContent = "正在读取销量记录…";
+  dialog.showModal();
+  try {
+    const data = await api(`/api/products/${product.id}/sales-history`);
+    if (request !== salesRequest || !dialog.open) return;
+    const draw = metric => {
+      for (const button of controls.querySelectorAll("button")) {
+        button.setAttribute("aria-pressed", String(button.dataset.series === metric));
+      }
+      const monthly = metric === "monthly", rows = data[metric];
+      const hint = monthly ? "近月销量为滚动值，各次记录不能相加。" : "变化为两次采集间累计计数的差值，不能当作单日销量。";
+      if (!rows.length) {
+        body.innerHTML = '<p>尚未读到这个字段。下次采集到可用数据后会自动记录。</p>';
+        return;
+      }
+      const trend = salesTrend(rows, monthly);
+      const max = Math.max(1, ...rows.map(row=>row.value));
+      const values = rows.map((row,i)=>{
+        const prev = rows[i-1];
+        const diff = !prev || prev.estimated !== row.estimated ? "—" :
+          (row.value > prev.value ? "+" : "") + number(row.value - prev.value);
+        const kind = row.estimated ? "估算档位" : "数值";
+        return `<tr><td>${escapeHtml(localTimestamp(row.at,priceDateTime))}</td>
+          <td><div class="sales-value"><span style="width:${100*row.value/max}%"></span><b>${number(row.value)}</b></div></td>
+          <td>${diff}</td><td>${kind}${row.legacy ? " · 旧记录" : ""}</td></tr>`;
+      });
+      body.innerHTML = `${trend}<p>${rows.length===1 ? "仅有一次记录，再次采集同一商品后可对比。" : hint}</p>
+        <div class="table-wrap"><table><thead><tr><th>采集时间</th><th>${monthly?"近月":"累计"}销量</th><th>较上次</th><th>口径</th></tr></thead>
+        <tbody>${values.reverse().join("")}</tbody></table></div>`;
+    };
+    controls.hidden = false;
+    controls.onclick = event => {
+      const metric = event.target.closest("button")?.dataset.series;
+      if (metric) draw(metric);
+    };
+    draw(data.historical.length || !data.monthly.length ? "historical" : "monthly");
+  } catch (error) {
+    if (request === salesRequest) body.textContent = error.message;
+  }
 }
 
 async function showPriceHistory(product) {
@@ -1259,7 +1338,7 @@ async function showReviews() {
   loadReviewProduct();
   loadReviews(reviews.page);
   try {
-    if (!reviewTools) ({ reviewTools } = await import("./review_tools.js?v=0.10.31"));
+    if (!reviewTools) ({ reviewTools } = await import("./review_tools.js?v=0.10.35"));
     if (currentPage === "reviews" && id === reviews.scope) reviewTools.show(id);
   } catch {
     byId("review-translation-status").textContent = "评论工具加载失败，请刷新页面";
@@ -1416,6 +1495,7 @@ document.addEventListener("click", event => {
   if (!product) return;
   if (fromDetails) quickDetails.close();
   if (productAction === "favorite") toggleFavorite(button, product);
+  else if (productAction === "sales") showSalesHistory(product);
   else if (productAction === "price") showPriceHistory(product);
   else if (productAction === "details") showProductQuickDetails(product);
   else editProduct(product, productAction);

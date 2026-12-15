@@ -379,7 +379,13 @@
         rememberSearch(url, payload);
         if (rememberShopeeCategory(url, payload)) return;
       }
+      // A paused list belongs to this tab, but must not suppress a normal product view.
       if (shopeeCheckpoint) {
+        if (page === currentPage() && /^(?:\/product\/\d+\/\d+|\/.*-i\.\d+\.\d+)\/?$/i.test(new URL(page).pathname) &&
+            /^\/api\/v\d+\/(?:pdp\/get_pc|item\/get)\/?$/.test(new URL(url, page).pathname)) {
+          sendCapture(url, payload, undefined, page);
+          return;
+        }
         if (hasShopeeSearch() && page === currentPage() && isShopeeSearchUrl(url) && productCount(payload)) {
           heldSearchList = { url, payload, page, capturedAt: new Date().toISOString() };
         }

@@ -99,6 +99,16 @@ def initialize() -> None:
                 PRIMARY KEY(product_id, observed_day)
             );
 
+            CREATE TABLE IF NOT EXISTS product_monthly_observations (
+                product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+                observed_day TEXT NOT NULL,
+                estimated INTEGER NOT NULL,
+                first_at TEXT NOT NULL,
+                first_sold INTEGER NOT NULL,
+                last_at TEXT NOT NULL,
+                last_sold INTEGER NOT NULL,
+                PRIMARY KEY(product_id, observed_day, estimated)
+            );
             CREATE TABLE IF NOT EXISTS product_sales_observations (
                 product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
                 observed_day TEXT NOT NULL,

@@ -608,3 +608,14 @@ code { background: var(--accent-soft); color: var(--accent); border-radius: 4px;
 
 .bsr-rank { color:#784011; background:#fff4df; padding:3px 6px; border-radius:4px; font-size:13px; margin:4px 0; }
 .product-card .bsr-rank { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+
+.product-card .sales-link { padding:2px 0; text-align:left; font-weight:600; }
+#sales-switch { flex-wrap:wrap; }
+#sales-body strong {color:var(--accent)}
+#sales-switch[hidden] { display:none; }
+#sales-switch button[aria-pressed=true] { background:var(--accent); color:#fff; }
+#sales-body { margin:12px 0; }
+#sales-body table { width:100%; }
+.sales-value { position:relative; min-width:92px; padding:4px; }
+.sales-value span { position:absolute; inset:0 auto 0 0; background:#d2f0e9; border-radius:4px; }
+.sales-value b { position:relative; color:#07584e; }

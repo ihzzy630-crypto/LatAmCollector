@@ -46,7 +46,7 @@ class ImageRedirect(HTTPRedirectHandler):
 def download(url: str) -> bytes:
     if not supported_url(url):
         raise ValueError("Unsupported image CDN")
-    request = Request(url, headers={"User-Agent": "Leida/0.10.31", "Accept": "image/*"})
+    request = Request(url, headers={"User-Agent": "Leida/0.10.35", "Accept": "image/*"})
     with build_opener(ImageRedirect()).open(request, timeout=8) as response:
         content = response.read(MAX_SOURCE_BYTES + 1)
     if len(content) > MAX_SOURCE_BYTES:

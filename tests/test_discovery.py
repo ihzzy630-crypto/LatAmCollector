@@ -75,12 +75,60 @@ class DiscoveryTests(TestCase):
         self.assertEqual((new["shop_id"], new["title"], new["capture_count"]), ("13", "New pot", 1))
         self.assertEqual(self.capture([older, fresh]).json()["skipped_products"], 2)
         with database.connect() as db:
-            self.assertEqual(db.execute("SELECT COUNT(*) FROM product_sales_observations").fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM product_sales_observations").fetchone()[0], 2)
         self.assertEqual(self.capture([older], refresh=True).json()["updated_products"], 1)
         database.initialize()
         [updated] = self.catalog("", collection_status="existing")
         self.assertEqual((updated["historical_sold"], updated["capture_count"], updated["note"]), (30, 4, "Keep"))
         self.assertEqual(self.catalog("", collection_status="new")[0]["id"], new["id"])
+
+    def test_pdp_sold_display_is_not_monthly_or_recommendations(self):
+        from app.parser import parse_shopee_products
+        review = {"historical_sold_display":"223 vendidos", "global_sold_display":"800"}
+        data = {"item":{"shop_id":13,"item_id":442,"name":"Caneta"}, "product_review":review,
+                "items":[{"shopid":13,"itemid":443,"name":"Other"}]}
+        def parse():
+            return parse_shopee_products({"data":data})
+        item, other = parse()
+        self.assertEqual((item["historical_sold"],item["historical_sold_estimated"]),(223,0))
+        self.assertFalse(item["_monthly_available"] or other["_historical_observation"])
+        review["historical_sold_display"]="1mil+"
+        self.assertEqual(parse()[0]["historical_sold_estimated"],1)
+        review["historical_sold_display"]="65 sold/month"
+        self.assertFalse(parse()[0]["_historical_observation"])
+        review.update(historical_sold_display="223",display_global_sold=True)
+        self.assertFalse(parse()[0]["_historical_observation"])
+
+    def test_only_shopee_response_counters_in_probe(self):
+        from app.sales_probe import inspect_sales
+        sample = inspect_sales({"data":{"items":[{"historical_sold":213,"monthly_sold":70,
+                               "sales_text":"private", "name":"private"}]}})
+        self.assertEqual(sample["fields"]["data.items[].monthly_sold"],70)
+        self.assertEqual(sample["dated_candidates"],[])
+        self.assertNotIn("private", str(sample))
+        self.assertEqual(inspect_sales({"series":[{"date":"2025-01-01","sold":0}]})["dated_candidates"], ["series[]"])
+        self.assertEqual(self.client.get("/api/shopee/sales-probe").status_code,200)
+
+    def test_sales_history_handles_skips_and_late_responses(self):
+        def capture(day, fields):
+            return self.client.post("/api/capture",json={
+                "source_url":"https://shopee.com.br/api/v4/search/search_items", "page_url":self.listing,
+                "captured_at":f"2025-05-{day:02d}T10:00:00Z",
+                "payload":{"items":[{"item_data":{"shopid":13,"itemid":442,"name":"Caneta",
+                    "item_card_display_sold_count":fields}}]}
+            }).json()
+        capture(1, {"historical_sold_count":0,"monthly_sold_count":0})
+        latest = capture(5, {"historical_sold_count":100,"monthly_sold_count":12})
+        self.assertEqual(latest["skipped_products"],1)
+        self.assertEqual(latest["sales_counts"],dict(historical=1,monthly=1))
+        capture(5, {"historical_sold_count":100,"monthly_sold_count":12})
+        capture(3, {"historical_sold_count_text":"50+"})
+        capture(6,{})
+        item=self.catalog("")[0]
+        result=self.client.get(f"/api/products/{item['id']}/sales-history").json()
+        self.assertEqual([p["value"] for p in result["monthly"]],[0,12])
+        self.assertEqual([p["value"] for p in result["historical"]],[0,50,100])
+        self.assertTrue(result["historical"][1]["estimated"])
 
     def test_growth_comparison_counts_a_real_zero_and_survives_an_unchanged_capture(self):
         product = {"shopid": 12, "itemid": 441, "name": "Caneta", "historical_sold": 0, "monthly_sold": 3,
