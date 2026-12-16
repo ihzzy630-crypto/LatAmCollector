@@ -3,6 +3,20 @@
   const origin = "http://127.0.0.1:8765";
   if (location.origin !== origin || window.top !== window) return;
 
+  function publish(s={}) {
+    if (!chrome.runtime?.id) return;
+    const {days,index,checked,note,enabled,lastAt,until} = s;
+    window.dispatchEvent(new CustomEvent("leida-assistant-status", {detail:JSON.stringify({
+      version:chrome.runtime.getManifest().version,days,index,checked,note,enabled,lastAt,until
+    })}));
+  }
+  window.addEventListener("leida-assistant-check", async()=>{
+    if (chrome.runtime?.id) publish((await chrome.storage.local.get("leidaRecheck")).leidaRecheck);
+  });
+  chrome.storage.onChanged.addListener((change,area)=>{
+    if (area==="local" && change.leidaRecheck) publish(change.leidaRecheck.newValue);
+  });
+
   let frame, ready = false;
   const extensionOrigin = "chrome-extension://" + chrome.runtime.id;
   function visible(active) {

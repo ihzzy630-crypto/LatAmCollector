@@ -1,5 +1,5 @@
-#ifndef AppVersion
-  #define AppVersion "0.10.35"
+﻿#ifndef AppVersion
+  #define AppVersion "0.10.38"
 #endif
 #define ProductName "Leida"
 
@@ -65,7 +65,7 @@ ButtonNewFolder=新建文件夹
 WizardSelectDir=安装位置
 SelectDirDesc=选择 [name] 的安装目录。
 SelectDirLabel3=程序将安装到以下目录。
-SelectDirBrowseLabel=确认目录后点击「安装」。
+SelectDirBrowseLabel=新电脑可直接安装。升级时请选择原目录，以保留商品库。
 DiskSpaceMBLabel=至少需要 [mb] MB 可用空间。
 WizardInstalling=正在安装
 InstallingLabel=正在安装 [name]，请稍候。
@@ -199,14 +199,11 @@ end;
 
 function DefaultInstallDir(Param: String): String;
 var
-  LegacyDir, LegacyLocalDir: String;
+  OldLocal: String;
 begin
-  LegacyDir := 'D:\gpt' + #$4E13 + #$7528 + #$6587 + #$4EF6 + '\LatAmCollector';
-  LegacyLocalDir := ExpandConstant('{localappdata}\Programs\LatAmCollector');
-  if HasPreviousInstall(LegacyDir) then
-    Result := LegacyDir
-  else if HasPreviousInstall(LegacyLocalDir) then
-    Result := LegacyLocalDir
+  OldLocal := ExpandConstant('{localappdata}\Programs\LatAmCollector');
+  if HasPreviousInstall(OldLocal) then
+    Result := OldLocal
   else
     Result := ExpandConstant('{localappdata}\Programs\{#ProductName}');
 end;

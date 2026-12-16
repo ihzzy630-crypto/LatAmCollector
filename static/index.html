@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Leida</title>
-  <link rel="stylesheet" href="/static/app.css?v=0.10.35">
-  <script src="/static/app.js?v=0.10.35" defer></script>
+  <link rel="stylesheet" href="/static/app.css?v=0.10.38">
+  <script src="/static/app.js?v=0.10.38" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">跳到内容</a>
@@ -20,6 +20,7 @@
       <nav class="navigation" aria-label="主导航">
         <a href="?page=dashboard" data-route data-page="dashboard" aria-current="page">经营概览</a>
         <a href="?page=products" data-route data-page="products">选品雷达</a>
+        <a href="?page=profit" data-route data-page="profit">利润核算</a>
         <a href="?page=batch" data-route data-page="batch">批量采集</a>
         <a href="?page=reviews" data-route data-page="reviews">评论洞察</a>
         <a href="?page=tasks" data-route data-page="tasks">任务中心</a>
@@ -182,6 +183,7 @@
       </section>
     </section>
 
+    <section id="profit" class="page" aria-label="利润核算" hidden></section>
     <section id="batch" class="page" aria-label="批量采集" hidden>
       <div class="batch-bar">
         <button class="btn secondary" id="batch-back" type="button">← 返回选品雷达</button>
@@ -322,9 +324,18 @@
         <div class="panel-body" id="capture-status">正在读取…</div>
       </section>
       <section class="panel">
-        <div class="panel-head"><h2>连接 Chrome 助手</h2></div>
+        <div class="panel-head"><h2>Chrome 助手</h2><button class="btn secondary small" id="check-helper">重新检测</button></div>
+        <div class="panel-body" aria-live="polite">
+          <b id="helper-state">正在检测助手…</b>
+          <p id="helper-progress" class="muted" hidden></p>
+          <div id="helper-setup">
+            <p>在 Chrome 打开扩展管理页，开启开发者模式，点击「加载已解压的扩展程序」，粘贴下方目录。</p>
+            <div class="helper-path"><code id="helper-dir"></code><button class="btn small" id="copy-helper">复制目录</button>
+            <button class="btn secondary small" id="copy-extensions">复制扩展管理页地址</button></div>
+          </div>
+        </div>
         <ol class="panel-body setup-list">
-          <li>在 <code>chrome://extensions</code> 开启开发者模式，加载安装目录中的 <code>chrome_extension</code> 文件夹。</li>
+          <li>更新后在 <code>chrome://extensions</code> 重新加载助手，再刷新此页和商品页。</li>
           <li>打开或刷新 Shopee、SHEIN 或 Amazon 商品列表。确认助手显示「本地平台运行中」。</li>
           <li>在 Shopee 点击「自动翻页采集」，或在 SHEIN 点击「一键采集当前商品列表」。</li>
         </ol>

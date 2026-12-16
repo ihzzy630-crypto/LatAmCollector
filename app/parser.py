@@ -176,7 +176,7 @@ def shopee_detail_count(payload, node):
     return None, text
 
 
-def parse_shopee_products(payload: dict[str, Any]) -> list[dict[str, Any]]:
+def parse_shopee_products(payload: dict[str, Any], *, metrics_only=False) -> list[dict[str, Any]]:
     products: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
     for node in iter_product_nodes(payload):
@@ -195,7 +195,7 @@ def parse_shopee_products(payload: dict[str, Any]) -> list[dict[str, Any]]:
         rating_info = data.get("item_rating") or {}
         shop_info = data.get("shop_data") or {}
         title = str(asset.get("name") or data.get("name") or node.get("display_name") or "未命名商品")
-        category, category_origin = classify_product("shopee", title, node)
+        category, category_origin = ("","") if metrics_only else classify_product("shopee", title, node)
         raw_price = price_info.get("price") or (asset.get("display_price") or {}).get("price") or data.get("price") or data.get("price_min")
         displayed_sales = sold_info.get("display_sold_count_text")
         displayed_monthly = bool(re.search(r"(?:/|por)\s*m[êe]s", str(displayed_sales or ""), re.I))
@@ -240,8 +240,8 @@ def parse_shopee_products(payload: dict[str, Any]) -> list[dict[str, Any]]:
                 "shop_name": shop_info.get("shop_name") or data.get("shop_name"),
                 "shop_location": shop_info.get("shop_location") or asset.get("shop_location"),
                 "product_url": f"https://shopee.com.br/product/{shop_id}/{item_id}",
-                "image_url": shopee_product_image(node, data, asset),
-                "raw_json": json.dumps(node, ensure_ascii=False),
+                "image_url": None if metrics_only else shopee_product_image(node, data, asset),
+                "raw_json": "" if metrics_only else json.dumps(node, ensure_ascii=False),
             }
         )
     return products

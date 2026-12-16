@@ -99,6 +99,29 @@ class DiscoveryTests(TestCase):
         review.update(historical_sold_display="223",display_global_sold=True)
         self.assertFalse(parse()[0]["_historical_observation"])
 
+    def test_recheck_single_page_and_extension_path(self):
+        self.capture([{"shopid":12,"itemid":i,"name":"Pen"} for i in (411,412)])
+        result=self.client.get("/api/recheck/remaining",params={"since":"2025-01-01","limit":1}).json()
+        self.assertEqual(len(result),1)
+        self.assertEqual(result[0]["path"],"/product/12/411")
+        self.assertTrue(Path(self.client.get("/api/system").json()["extension_dir"],"manifest.json").is_file())
+
+    def test_recheck_updates_only_matching_saved_metrics(self):
+        self.capture([{"shopid":12,"itemid":441,"name":"Caneta","historical_sold":30,"monthly_sold":15}])
+        start = "2025-01-01T00:00:00Z"
+        def auto(total,stamp):
+            return self.client.post("/api/capture", json={"source_url":"https://shopee.com.br/api/v4/search/search_items?by=sales&match_id=11061742&limit=60&newest=60",
+                "recheck":True, "captured_at":stamp, "page_url":self.listing,
+                "payload":{"items":[{"shopid":12,"itemid":441,"name":"Wrong","historical_sold":total},
+                                    {"shopid":12,"itemid":555,"name":"New"}]}}).json()
+        self.assertEqual(auto(45,datetime.now(timezone.utc).isoformat())["checked"],1)
+        auto(33,start)
+        [item]=self.catalog("")
+        self.assertEqual((item["title"],item["monthly_sold"],item["historical_sold"]),("Caneta",15,45))
+        self.assertEqual(self.client.get("/api/recheck/remaining",params={"since":start}).json(),[])
+        self.assertEqual(self.client.get("/api/recheck/plan").json()["days"],1)
+        self.assertEqual(self.client.get("/api/extension-status").json()["products"],1)
+
     def test_only_shopee_response_counters_in_probe(self):
         from app.sales_probe import inspect_sales
         sample = inspect_sales({"data":{"items":[{"historical_sold":213,"monthly_sold":70,

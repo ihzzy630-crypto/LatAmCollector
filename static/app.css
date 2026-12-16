@@ -469,6 +469,10 @@ tbody tr:hover { background: #f0f8f6; }
 .service-card .actions { margin-top: 4px; }
 .capture-totals { margin: 0 0 13px; padding: 0 0 13px; border-top: 0; border-bottom: 1px solid var(--border); }
 .capture-totals strong { font-size: 20px; }
+.helper-path { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.helper-path code { overflow-wrap:anywhere; background:var(--tint); padding:6px 10px; }
+#helper-state[data-ok=true] { color:var(--accent); }
+#helper-progress { margin-bottom:0; }
 .setup-list { margin: 0; padding-left: 38px; color: var(--muted); }
 .setup-list li + li { margin-top: 7px; }
 code { background: var(--accent-soft); color: var(--accent); border-radius: 4px; padding: 2px 4px; overflow-wrap: anywhere; }
@@ -619,3 +623,21 @@ code { background: var(--accent-soft); color: var(--accent); border-radius: 4px;
 .sales-value { position:relative; min-width:92px; padding:4px; }
 .sales-value span { position:absolute; inset:0 auto 0 0; background:#d2f0e9; border-radius:4px; }
 .sales-value b { position:relative; color:#07584e; }
+
+.product-main-actions { gap: 7px; flex-wrap: wrap; }
+#profit .panel { padding: 18px; }
+.pf-head { display:flex; align-items:center; flex-wrap:wrap; gap:10px; }
+.pf-head select { width:auto; max-width:min(420px,100%); }
+.pf-layout { display:grid; grid-template-columns:1.25fr 1fr; gap:16px; align-items:start; }
+.pf-fields, .pf-metrics { display:grid; grid-template-columns:repeat(auto-fit,minmax(128px,1fr)); gap:14px; margin-bottom:20px; }
+#profit h3 { margin:14px 0; font-size:16px; }
+#profit form h3:first-child { margin-top:0; }
+.pf-fields input { display:block; width:100%; margin-top:5px; }
+.pf-fields input:disabled { background:#f2f5f6; }
+.pf-metrics { grid-template-columns:repeat(3,1fr); gap:8px; }
+.pf-metrics div { background:#eaf6f3; color:#15594f; padding:12px; border-radius:7px; }
+.pf-metrics strong { display:block; margin-top:6px; font-size:20px; }
+.pf-line { display:flex; justify-content:space-between; padding:6px 0; border-bottom:1px solid #edf0f2; }
+.pf-line:last-of-type { font-weight:700; color:#007b6e; }
+#profit .pf-bad { color:#be352d; }
+@media(max-width:980px) { .pf-layout { grid-template-columns:1fr; } .pf-metrics { grid-template-columns:repeat(2,1fr); } }

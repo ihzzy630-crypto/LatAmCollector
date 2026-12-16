@@ -24,7 +24,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import amazon, image_cache, review_translation, sales_probe
+from . import amazon, image_cache, review_translation, sales_probe, recheck
 from .categories import CATEGORY_GROUPS, CATEGORY_ORIGIN_RANK, CATEGORIES, classify_stored_product
 from .collection_categories import (
     attach_collection_paths, collection_facets, collection_path, remember_category_context, save_collection_path,
@@ -34,7 +34,7 @@ from .discovery import (
     GROWTH_CATALOG, PAGE_PRODUCT_SOURCE, SHEIN_CARD_SOURCE, SHOPEE_CARD_SOURCE, STOREFRONT_HOSTS,
     public_storefront_page, record_counter, shopee_listing_source, window_start,
 )
-from .parser import detect_platform, parse_products, parse_reviews
+from .parser import detect_platform, parse_products, parse_reviews, parse_shopee_products
 from .price_tracking import monthly_price_history, observed_at, record_price, usable_price
 from .product_dates import listing_time
 from .product_trends import attach_product_trends
@@ -44,7 +44,7 @@ from .review_capture import reconcile_review_identity, review_target
 PLATFORM_HOST = "127.0.0.1"
 PLATFORM_PORT = 8765
 PLATFORM_URL = f"http://{PLATFORM_HOST}:{PLATFORM_PORT}"
-APP_VERSION = "0.10.35"
+APP_VERSION = "0.10.38"
 
 
 def resource_path(relative: str) -> Path:
@@ -826,9 +826,18 @@ def translate_product_reviews(product_id: int, request: Request):
     return review_translation.status(product_id)
 
 
+def preserve_monthly(db, product_id, stamp):
+    old = db.execute("""SELECT monthly_sold,imported_at,raw_json FROM products WHERE id=?
+        AND NOT EXISTS (SELECT 1 FROM product_monthly_observations WHERE product_id=?)""",
+        (product_id, product_id)).fetchone()
+    legacy = legacy_monthly_sample(old) if old else None
+    if legacy and legacy["at"][:19] < stamp[:19]:
+        record_counter(db, product_id, legacy["at"], legacy["value"], int(legacy["estimated"]), monthly=True)
+
+
 def import_payload(
     payload: dict[str, Any], source: str = "数据导入", source_url: str = "", *,
-    page_url: str = "", skip_existing: bool = False, browser_time: object = None, category_context: object = None,
+    page_url: str = "", rechecking: bool = False, skip_existing: bool = False, browser_time: object = None, category_context: object = None,
 ) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise HTTPException(400, "JSON 顶层必须是对象")
@@ -850,6 +859,9 @@ def import_payload(
             label = str(payload.get("board") or board).strip()[:120]
         if not products_found:
             raise HTTPException(400, "未识别到有效的 Amazon 商品")
+        reviews_found = []
+    elif rechecking:
+        products_found = parse_shopee_products(payload, metrics_only=True)
         reviews_found = []
     else:
         products_found = parse_products(payload, platform)
@@ -874,6 +886,7 @@ def import_payload(
     new_products = updated_products = skipped_products = 0
     new_reviews = updated_reviews = 0
     price_changes = 0
+    checked = 0
     sales_counts = {"historical": 0, "monthly": 0}
     saved_review_ids: set[str] = set()
     batch = None
@@ -885,7 +898,7 @@ def import_payload(
         price_stamp = observed_at(browser_time, received)
         existing_columns = "id, dom_only, price, price_checked_at" if skip_existing else "*"
         for p in products_found:
-            path = collection_path(platform, p["title"], p["raw_json"], page_url, category_context)
+            path = None if rechecking else collection_path(platform, p["title"], p["raw_json"], page_url, category_context)
             counters = []
             comparable = p.pop("_historical_observation", False)
             if source_url and platform == "shopee" and not is_review_source:
@@ -906,12 +919,20 @@ def import_payload(
                     f"SELECT {existing_columns} FROM products WHERE platform=? AND shop_id=? AND item_id=?",
                     (p["platform"], p["shop_id"], p["item_id"]),
                 ).fetchone()
+            if rechecking and not existing:
+                continue
             if existing and skip_existing:
-                if card_observation or not existing["dom_only"]:
-                    save_collection_path(db, existing["id"], path)
+                if rechecking or card_observation or not existing["dom_only"]:
+                    if not rechecking:
+                        save_collection_path(db, existing["id"], path)
                     price_changes += record_price(db, existing["id"], existing, price, price_stamp, price_source)
+                    if rechecking and p.get("_monthly_available"):
+                        preserve_monthly(db, existing["id"], price_stamp)
+                    checked += int(rechecking and bool(counters))
                     for metric, sold, estimated in counters:
                         record_counter(db, existing["id"], price_stamp, sold, estimated, monthly=metric=="monthly")
+                        if rechecking:
+                            recheck.update(db, existing["id"], metric, sold, estimated, p[metric+"_sold_text"], price_stamp)
                     skipped_products += 1
                     continue
                 existing = db.execute("SELECT * FROM products WHERE id=?", (existing["id"],)).fetchone()
@@ -920,13 +941,8 @@ def import_payload(
             p.update(first_seen_at=captured_at, listing_source=listing_source, dom_only=int(card_observation), price=price or 0)
             if existing:
                 existing = dict(existing)
-                if platform == "shopee" and source_url and not is_review_source and not db.execute(
-                    "SELECT 1 FROM product_monthly_observations WHERE product_id=? LIMIT 1", (existing["id"],)
-                ).fetchone():
-                    legacy = legacy_monthly_sample(existing)
-                    if legacy and legacy["at"][:19] < price_stamp[:19]:
-                        record_counter(db, existing["id"], legacy["at"], legacy["value"],
-                                       int(legacy["estimated"]), monthly=True)
+                if platform == "shopee" and source_url and not is_review_source:
+                    preserve_monthly(db, existing["id"], price_stamp)
                 if platform == "shein" and existing["shop_id"] == "shein" and p["shop_id"] != "shein" and not card_observation:
                     db.execute("UPDATE products SET shop_id=? WHERE id=?", (p["shop_id"], existing["id"]))
                     db.execute(
@@ -1068,13 +1084,14 @@ def import_payload(
                ) VALUES(?,?,?,?,?,?)""",
             (source_type if source_url else source, source_url, len(products_found), new_reviews + updated_reviews, new_products, new_reviews),
         )
-    message = (
-        f"识别商品 {len(products_found)} 条（新增 {new_products}、更新 {updated_products}、已采集跳过 {skipped_products}），"
-        f"价格变动 {price_changes} 条，评论 {new_reviews + updated_reviews} 条（新增 {new_reviews}、更新 {updated_reviews}）"
-    )
-    add_log(source, message)
+        message = (
+            f"识别商品 {len(products_found)} 条（新增 {new_products}、更新 {updated_products}、已采集跳过 {skipped_products}），"
+            f"价格变动 {price_changes} 条，评论 {new_reviews + updated_reviews} 条（新增 {new_reviews}、更新 {updated_reviews}）"
+        )
+        db.execute("INSERT INTO logs(source,message) VALUES (?,?)",(source,message))
     return {
         "ok": True,
+        "checked": checked,
         "message": message,
         "products": len(products_found),
         "reviews": new_reviews + updated_reviews,
@@ -1087,6 +1104,21 @@ def import_payload(
         "updated_reviews": updated_reviews,
         "review_batch": batch,
     }
+
+
+@app.post("/api/profit/preview")
+async def preview_costs(request: Request):
+    from starlette.concurrency import run_in_threadpool
+    from .profit import read_costs
+    data = bytearray()
+    async for chunk in request.stream():
+        if len(data) + len(chunk) > 8_000_000:
+            raise HTTPException(413, "请使用 8 MB 以内的核算表")
+        data.extend(chunk)
+    try:
+        return await run_in_threadpool(read_costs, data)
+    except Exception as exc:
+        raise HTTPException(400, "请按保本模板保留列顺序，并在 Excel 中重算保存后导入") from exc
 
 
 @app.post("/api/import/json")
@@ -1159,16 +1191,30 @@ async def capture_from_chrome(request: Request):
     refresh_products = body.get("refresh_products") is True and parsed_url.path != PAGE_PRODUCT_SOURCE
     if platform in amazon.MARKETS:
         refresh_products = True
+    rechecking = platform == "shopee" and body.get("recheck") is True
+    if rechecking:
+        refresh_products = False
     result = import_payload(
-        payload, f"Chrome采集助手/{platform}", source_url, page_url=page_url, skip_existing=not refresh_products,
+        payload, f"Chrome采集助手/{platform}", source_url, page_url=page_url, rechecking=rechecking, skip_existing=not refresh_products,
         browser_time=body.get("captured_at"), category_context=body.get("category_context"),
     )
-    if platform == "shopee":
+    if platform == "shopee" and not rechecking:
         sales_probe.record(parsed_url.path, payload)
     result["refresh_products"] = refresh_products
     result["platform"] = platform
     result["source_url"] = source_url
     return result
+
+
+app.get("/api/recheck/plan")(recheck.plan)
+app.get("/api/recheck/remaining")(recheck.remaining)
+
+
+@app.get("/api/extension-status")
+def extension_status():
+    with connect() as db:
+        row = db.execute("SELECT (SELECT COUNT(*) FROM products), (SELECT COUNT(*) FROM reviews)").fetchone()
+    return {"products":row[0], "review_total":row[1]}
 
 
 @app.get("/api/shopee/sales-probe")
@@ -1315,6 +1361,7 @@ def system_info():
     return {
         "version": APP_VERSION,
         "database": str(DB_PATH),
+        "extension_dir": str((Path(sys.executable).parent if getattr(sys, "frozen", False) else resource_path("")) / "chrome_extension"),
         "connectors": {"amazon_br": "公开商品选品", "shopee": "Chrome采集助手可用", "shein": "Chrome采集助手可用", "mercadolivre": "待开发"},
         "features": ["公开页面商品自动识别", "公开售价自动同步和历史记录", "Shopee/SHEIN 列表批量采集", "标准品类与手动改类", "Shopee 商品缩略图与历史补图", "SHEIN 自动滚动翻页", "暂停续采", "风控页安全停止", "静默伴随启动", "销量口径切换", "销量上下限", "数据可信度", "选品参考分", "收藏备注", "单品评论自动采集", "评论关键词", "评论本机中文翻译"],
     }

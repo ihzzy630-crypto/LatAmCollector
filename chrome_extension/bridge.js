@@ -90,7 +90,10 @@
           observation.skipped = skipped;
           observation.refreshProducts = response.result?.refresh_products === true;
           observation.phase = products > 0 || observation.count === 0 ? "saved" : "error";
-          if (observation === listReceipt && observation.phase === "saved") retryCapture = null;
+          if (observation === listReceipt && observation.phase === "saved") {
+            retryCapture = null;
+            chrome.runtime.sendMessage({type:"LEIDA_RECEIPT"}).catch(()=>{});
+          }
         }
       }
     } catch (_) {

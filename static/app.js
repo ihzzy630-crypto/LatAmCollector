@@ -13,7 +13,7 @@ const priceDateTime = new Intl.DateTimeFormat("zh-CN", {
 const escapeCharacters = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 const escapeHtml = value => String(value ?? "").replace(/[&<>"']/g, char => escapeCharacters[char]);
 const titles = {
-  batch: "批量采集", dashboard: "经营概览", products: "选品雷达", reviews: "评论洞察", tasks: "任务中心",
+  profit: "利润核算", batch: "批量采集", dashboard: "经营概览", products: "选品雷达", reviews: "评论洞察", tasks: "任务中心",
   sources: "采集助手", import: "数据导入", exports: "导出中心", logs: "运行日志"
 };
 const categorySource = { platform: "平台品类", title: "按商品标题分类", legacy: "历史品类", manual: "手动分类", unknown: "待整理" };
@@ -172,7 +172,9 @@ async function loadService() {
     const system = await api("/api/system");
     status.textContent = "本地服务运行中";
     status.dataset.state = "ready";
-    byId("app-version").textContent = `v${system.version}`;
+    byId("app-version").textContent = "v"+system.version;
+    byId("helper-dir").textContent = system.extension_dir || "";
+    if (currentPage === "sources") checkHelper();
   } catch {
     status.textContent = "本地服务未连接";
     status.dataset.state = "offline";
@@ -614,6 +616,7 @@ function productCard(product, index) {
       <div class="product-main-actions">
         <a class="text-link" href="${escapeHtml(productReviewLink(product.id))}" data-route>查看评论</a>
         <button type="button" class="text-button" data-product="${product.id}" data-product-action="details">详情</button>
+        <button type="button" class="text-button" data-product="${product.id}" data-product-action="profit">核算</button>
         ${favoriteButton(product)}
       </div>
     </div>
@@ -639,7 +642,7 @@ async function showProductQuickDetails(product) {
     </dl>
     ${product.note ? `<p class="muted small">${escapeHtml(product.note)}</p>` : ""}
     <div id="quick-trend" role="status" class="muted small">正在读取走势…</div>
-    <div class="product-edits">${productEditButtons(product)}</div>`;
+    <button type="button" class="text-button" data-product="${product.id}" data-product-action="profit">核算</button><div class="product-edits">${productEditButtons(product)}</div>`;
   dialog.showModal();
   const panel = byId("quick-trend");
   try {
@@ -1282,7 +1285,46 @@ async function saveTask(event) {
   }
 }
 
+let helperTimer;
+function checkHelper() {
+  clearTimeout(helperTimer);
+  helperTimer = setTimeout(()=>{
+    byId("helper-state").textContent="当前页面未连接助手。安装后请刷新此页。";
+    byId("helper-state").dataset.ok="false";
+    byId("helper-setup").hidden=false;
+    byId("helper-progress").hidden=true;
+  },1000);
+  window.dispatchEvent(new Event("leida-assistant-check"));
+}
+window.addEventListener("leida-assistant-status", event=>{
+  if (currentPage!=="sources") return;
+  let s;
+  try { s=JSON.parse(event.detail); } catch { return; }
+  if (!s || !/^\d+\.\d+\.\d+$/.test(s.version)) return;
+  clearTimeout(helperTimer);
+  const ok=byId("app-version").textContent==="v"+s.version;
+  const state=byId("helper-state"), progress=byId("helper-progress");
+  state.textContent="助手已连接 · v"+s.version+(ok?"":" · 版本不一致，请重新加载助手");
+  state.dataset.ok=String(ok);
+  byId("helper-setup").hidden=ok;
+  progress.hidden=false;
+  const stamp=ms=>new Date(ms).toLocaleString("zh-CN",{hour12:false});
+  progress.textContent=["Shopee 自动复查",s.days?s.days+" 天周期":"",s.enabled?"已开启":s.days?"已暂停":"未开启",
+    s.note==="已暂停"?"":s.note,s.days?"已处理 "+number(s.index)+" 页，回报 "+number(s.checked)+" 条次":"",
+    s.lastAt?"最近回报 "+stamp(s.lastAt):"",s.enabled && s.until>Date.now()?"下轮 "+stamp(s.until):"",
+    s.enabled?"":"在 Chrome 工具栏点击 Leida 助手开启或继续"].filter(Boolean).join(" · ");
+});
+byId("check-helper").onclick=checkHelper;
+async function copySetup(value) {
+  if (!value) return toast("目录暂不可用，请刷新页面");
+  try { await navigator.clipboard.writeText(value); toast("已复制"); }
+  catch { toast("请手动复制 "+value); }
+}
+byId("copy-helper").onclick=()=>copySetup(byId("helper-dir").textContent);
+byId("copy-extensions").onclick=()=>copySetup("chrome://extensions");
+
 async function loadCaptureStatus() {
+  checkHelper();
   const status = byId("capture-status");
   try {
     const { totals, last } = await api("/api/capture-status");
@@ -1338,7 +1380,7 @@ async function showReviews() {
   loadReviewProduct();
   loadReviews(reviews.page);
   try {
-    if (!reviewTools) ({ reviewTools } = await import("./review_tools.js?v=0.10.35"));
+    if (!reviewTools) ({ reviewTools } = await import("./review_tools.js?v=0.10.38"));
     if (currentPage === "reviews" && id === reviews.scope) reviewTools.show(id);
   } catch {
     byId("review-translation-status").textContent = "评论工具加载失败，请刷新页面";
@@ -1346,7 +1388,13 @@ async function showReviews() {
   }
 }
 
+let profitProduct;
 const pageLoaders = {
+  profit: async () => {
+    const { mount } = await import("./profit.js?v=0.10.38");
+    mount(byId("profit"), profitProduct);
+    profitProduct = null;
+  },
   dashboard: () => Promise.all([loadStats(), loadAnalytics()]),
   products: () => {
     if (!byId("product-advanced").hidden) loadLocations();
@@ -1366,7 +1414,7 @@ function toggleBatch(show) {
   if (show) {
     byId("batch-back").textContent = "← 返回" + (titles[batchReturn?.page] || "选品雷达");
     batchTimer = setTimeout(() => {
-      byId("batch-help").textContent = "未连接助手。请在 chrome://extensions 重新加载 Leida 助手，再刷新本页。";
+      byId("batch-help").textContent = "请打开顶部「采集助手」检查连接和安装目录，重新加载助手后刷新本页。";
     }, 2500);
   }
   window.dispatchEvent(new Event(show ? "leida-batch-show" : "leida-batch-hide"));
@@ -1495,6 +1543,7 @@ document.addEventListener("click", event => {
   if (!product) return;
   if (fromDetails) quickDetails.close();
   if (productAction === "favorite") toggleFavorite(button, product);
+  else if (productAction === "profit") { profitProduct = product; navigate("?page=profit"); }
   else if (productAction === "sales") showSalesHistory(product);
   else if (productAction === "price") showPriceHistory(product);
   else if (productAction === "details") showProductQuickDetails(product);

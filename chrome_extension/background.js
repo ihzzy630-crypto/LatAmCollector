@@ -4,6 +4,7 @@ importScripts("queue_core.js", "review_core.js", "review_jobs.js");
 
 const API_URL = "http://127.0.0.1:8765/api/capture";
 const queue = globalThis.LatAmQueue;
+importScripts("recheck.js");
 
 async function refreshProducts(data, sender) {
   const listing = queue.listingEntry(data?.page_url);
@@ -50,9 +51,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     sendResponse({ id: sender.tab.id });
     return false;
   }
+  if (message?.type === "LEIDA_RECHECK" && sender.url === chrome.runtime.getURL("popup.html")) {
+    recheck.toggle(message.enabled === true).then(()=>sendResponse({ok:true})).catch(()=>sendResponse({ok:false}));
+    return true;
+  }
   if (message?.type === "LATAM_BULK_STATUS") {
     (async () => {
       const data = message.data && typeof message.data === "object" ? message.data : {};
+      if (data.status === "blocked" && sender.tab?.id && sender.tab.id === await recheck.worker()) await recheck.blocked();
       await chrome.storage.local.set({ bulkStatus: data });
       if (data.status === "running") {
         await chrome.action.setBadgeBackgroundColor({ color: "#2b6cb0" });
@@ -69,16 +75,18 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   (async () => {
     try {
+      const auto = sender.tab?.id && sender.tab.id === await recheck.worker();
       const response = await fetch(API_URL, {
         method: "POST",
         signal: message.data?.source_url?.endsWith("/__leida__/amazon/public") ? AbortSignal.timeout(20000) : undefined,
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...message.data, refresh_products: await refreshProducts(message.data, sender) })
+        body: JSON.stringify({ ...message.data, recheck: Boolean(auto), refresh_products: !auto && await refreshProducts(message.data, sender) })
       });
       const result = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(result.detail || `Local API returned ${response.status}`);
-      await updateState(result);
       sendResponse({ ok: true, result });
+      if (auto) await recheck.receipt(sender,message.data,result);
+      await updateState(result);
     } catch (error) {
       await recordError(error.message || error);
       sendResponse({ ok: false, error: String(error.message || error) });

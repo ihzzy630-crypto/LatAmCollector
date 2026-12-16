@@ -9,7 +9,7 @@
   <header class="popup-header">
     <span class="popup-mark" aria-hidden="true">L</span>
     <h1>Leida 助手</h1>
-    <small>v0.10.35</small>
+    <small>v0.10.38</small>
   </header>
   <section class="box" aria-label="连接状态">
     <div class="row"><span>本地平台</span><b id="platform">检查中…</b></div>
@@ -25,6 +25,11 @@
     <div class="actions bulk-actions" id="bulk-actions"><button id="bulk-start" disabled>开始全部采集</button><button id="bulk-stop" class="secondary" disabled>暂停</button></div>
     <button id="amazon-once" class="secondary" hidden>仅采集本页</button>
     <p class="muted" id="bulk-help">遇到页面错误或验证会暂停。恢复正常商品列表后可继续。</p>
+  </section>
+  <section class="box">
+    <div class="row"><h2>Shopee 自动复查</h2><button id="recheck-toggle" class="secondary">开启</button></div>
+    <p class="muted" id="recheck-note" role="status"></p>
+    <p class="muted">收藏优先 · 先查列表再补查链接。请保持 Chrome 和 Leida 运行。</p>
   </section>
   <section class="box" aria-label="入库记录">
     <div class="counts">

@@ -540,17 +540,21 @@ async function openWorker(entry, active, refresh = false, signal) {
   return tab;
 }
 
-function sleep(milliseconds, signal) {
+function sleep(milliseconds, signal, wakeTab) {
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
-    const abort = () => {
-      clearTimeout(timer);
-      reject(signal.reason);
+    const wake = (msg,sender) => {
+      if (msg?.type==="LEIDA_RECEIPT" && sender.tab?.id===wakeTab) finish();
     };
-    const timer = setTimeout(() => {
+    function finish() {
+      clearTimeout(timer);
       signal.removeEventListener("abort", abort);
+      if(wakeTab) chrome.runtime.onMessage.removeListener(wake);
       resolve();
-    }, milliseconds);
+    }
+    const abort = () => { reject(signal.reason); finish(); };
+    const timer = setTimeout(finish, milliseconds);
+    if(wakeTab) chrome.runtime.onMessage.addListener(wake);
     signal.addEventListener("abort", abort, { once: true });
   });
 }
@@ -664,7 +668,7 @@ function runIO(signal) {
             continue;
           }
           if (tab.status !== "complete") {
-            await sleep(700, signal);
+            await sleep(700, signal, tabId);
             continue;
           }
           if (allowPrepare && (receipt?.phase === "error" || ["ready", "stopped", "error"].includes(status.status))) {
@@ -679,7 +683,7 @@ function runIO(signal) {
           }
         }
       }
-      await sleep(700, signal);
+      await sleep(700, signal, tabId);
     }
     throw new core.QueuePause(`等待${waitingFor}超时（40 秒）。请查看采集页，确认当前列表后继续。`, true);
   }

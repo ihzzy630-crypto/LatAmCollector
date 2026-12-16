@@ -20,7 +20,7 @@ with sync_playwright() as p, tempfile.TemporaryDirectory(ignore_cleanup_errors=T
    req.append(path)
    if 'facets_only' in r.request.url:return r.fulfill(json={'category_groups':[],'category_counts':{}})
    return r.fulfill(json={'total':100,'page':1,'pages':1,'items':[dict(id=i+1,title='Leida item '+str(i),platform='shopee',price=38) for i in range(100)]})
-  return r.fulfill(json={'version':'0.10.35'})
+  return r.fulfill(json={'version':'0.10.37'})
  b.route('http://127.0.0.1:8765/**',handle)
  page.goto('http://127.0.0.1:8765/?page=products')
  print('workers',len(b.service_workers),'frames',len(page.frames))

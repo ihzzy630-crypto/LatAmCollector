@@ -87,18 +87,10 @@ function renderBulk(status) {
 
 async function readLocalPlatform() {
   try {
-    const response = await fetch(LOCAL_URL + "/api/system", { signal: AbortSignal.timeout(2000) });
-    if (!response.ok) return { ready: false, message: `响应异常（HTTP ${response.status}）` };
-  } catch (_) {
-    return { ready: false, message: "未连接，请打开桌面快捷方式" };
-  }
-
-  let stats = null;
-  try {
-    const response = await fetch(LOCAL_URL + "/api/stats", { signal: AbortSignal.timeout(2000) });
-    if (response.ok) stats = await response.json();
-  } catch (_) {}
-  return { ready: true, message: "运行中", stats };
+    const response = await fetch(LOCAL_URL + "/api/extension-status", { signal: AbortSignal.timeout(2000) });
+    if (response.ok) return { ready:true, message:"运行中", stats:await response.json() };
+    return { ready:false, message:"请升级本地平台" };
+  } catch { return { ready:false, message:"请打开 Leida" }; }
 }
 
 function platformForTab(tab) {
@@ -320,9 +312,22 @@ function showQueueSummary(value) {
   summary.textContent = `${value.needsReview ? "需处理" : labels[value.status] || "待开始"} · ${done}/${entries.length}`;
 }
 
+function showRecheck(s={}) {
+  const button=document.getElementById("recheck-toggle");
+  button.textContent=s.enabled?"暂停复查":s.until?"继续复查":"开启复查";
+  button.onclick=async()=>{
+    button.disabled=true;
+    try { await chrome.runtime.sendMessage({type:"LEIDA_RECHECK",enabled:!s.enabled}); }
+    finally { button.disabled=false; }
+  };
+  const cycle=s.days ? s.days+" 天周期 · "+s.total+" 件 · 已处理 "+s.index+" 页 · 回报 "+s.checked+" 条次 · " : "";
+  document.getElementById("recheck-note").textContent=cycle+(s.note||"每日复查，超过 2,880 件改为 3 天轮查");
+}
+chrome.storage.local.get("leidaRecheck").then(data=>showRecheck(data.leidaRecheck));
 const queueKey = "latamShopeeQueueV1";
 chrome.storage.local.get(queueKey).then(data => showQueueSummary(data[queueKey]));
 chrome.storage.onChanged?.addListener((changes, area) => {
+  if (area === "local" && changes.leidaRecheck) showRecheck(changes.leidaRecheck.newValue);
   if (area === "local" && changes[queueKey]) showQueueSummary(changes[queueKey].newValue);
 });
 refreshLoop();

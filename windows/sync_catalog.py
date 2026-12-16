@@ -99,7 +99,7 @@ def merge(db):
         raise ValueError("关联检查失败，已回滚。")
 
 
-def import_catalog(catalog, package):
+def import_catalog(catalog, package, *, automatic=False):
     with tempfile.TemporaryDirectory() as temp:
         snapshot = Path(temp) / "catalog.db"
         with zipfile.ZipFile(package) as archive, archive.open("catalog.db") as data, snapshot.open("wb") as out:
@@ -112,8 +112,11 @@ def import_catalog(catalog, package):
                 raise ValueError("同步包不完整")
             backup = catalog.parent / "sync-backups"
             backup.mkdir(exist_ok=True)
-            with closing(sqlite3.connect(backup / datetime.now().strftime("%Y%m%d-%H%M%S-%f.db"))) as copy:
+            name = datetime.now().strftime("%Y%m%d-%H%M%S-%f.db")
+            with closing(sqlite3.connect(backup / name)) as copy:
                 db.backup(copy)
+            if automatic:
+                (backup / name).replace(backup / "before-auto-sync.db")
             with db:
                 db.execute("BEGIN IMMEDIATE")
                 merge(db)
