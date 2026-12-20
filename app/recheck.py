@@ -41,11 +41,16 @@ def remaining(since: str, after: int = 0, limit: int = 100):
     return [{"id":i,"path":f"/product/{shop}/{item}"} for i,shop,item in rows if shop.isdigit() and item.isdigit()]
 
 
-def update(db, product_id, metric, sold, estimated, text, stamp):
-    # Never replace a newer observation or downgrade a known count to a bucket.
-    col, series = ("monthly_sold", "monthly") if metric == "monthly" else ("historical_sold", "sales")
-    db.execute(f"""UPDATE products SET {col}_delta=?-{col}, {col}=?, {col}_estimated=?,
-        {col}_text=?, last_changed_at=CASE WHEN {col}<>? THEN ? ELSE last_changed_at END
-        WHERE id=? AND (?=0 OR {col}_estimated=1 OR {col}=0)
-        AND NOT EXISTS (SELECT 1 FROM product_{series}_observations WHERE product_id=? AND last_at>?)""",
-        (sold,sold,estimated,text,sold,stamp,product_id,estimated,product_id,stamp))
+def event_source(url):
+    """Keep only the four validated category parameters needed for a future public list."""
+    parsed = urlsplit(url)
+    base = f"https://{parsed.hostname}{parsed.path}"
+    if not parsed.path.endswith("/search_items") or len(url) > 4096:
+        return base
+    q = parse_qs(parsed.query)
+    cat, sort, offset, limit = [q.get(k, [""])[0] for k in ("match_id", "by", "newest", "limit")]
+    if (re.fullmatch("[0-9]{4,16}", cat) and sort in ("ctime", "sales", "pop", "relevancy")
+            and re.fullmatch("[0-9]{1,5}", offset) and limit in ("60", "50", "30", "20")
+            and int(offset) % int(limit) == 0 and int(offset) < int(limit)*100):
+        return f"{base}?match_id={cat}&by={sort}&newest={offset}&limit={limit}"
+    return base

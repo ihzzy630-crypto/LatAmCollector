@@ -6,9 +6,6 @@
   <title>巴西站批量采集 · Leida</title>
   <link rel="stylesheet" href="queue.css">
   <script defer src="queue_core.js"></script>
-  <script defer src="queue_keywords.js"></script>
-  <script defer src="amazon_market.js"></script>
-  <script defer src="amazon_queue.js"></script>
   <script defer src="queue.js"></script>
 </head>
 <body>
@@ -24,13 +21,7 @@
 
     <section id="sources" class="panel sources">
       <div class="section-title">
-        <div role="tablist" aria-label="采集来源" id="source-tabs">
-          <button role="tab" id="tab-open" aria-controls="opened" aria-selected="true">已打开的列表</button>
-          <button role="tab" id="tab-category" aria-controls="categories" aria-selected="false" tabindex="-1">分类与子类</button>
-          <button role="tab" id="tab-keyword" aria-controls="keywords" aria-selected="false" tabindex="-1">关键词搜索</button>
-          <button role="tab" id="tab-amazon" aria-controls="amazon" aria-selected="false" tabindex="-1">Amazon 搜索与商品</button>
-          <button role="tab" id="tab-bsr" aria-controls="bsr" aria-selected="false" tabindex="-1">Amazon BSR 畅销榜</button>
-        </div>
+        <h2>已打开的 Shopee 列表</h2>
         <a id="source-home" href="https://shopee.com.br/" target="_blank" rel="noopener">打开 Shopee 巴西站 ↗</a>
       </div>
       <div class="listing-views" id="listing-views">
@@ -43,61 +34,12 @@
         <option value="original">原排序</option>
       </select>
       </div>
-      <section id="bsr" role="tabpanel" aria-labelledby="tab-bsr" hidden>
-        <div class="actions">
-          <label for="bsr-list">巴西站榜单</label>
-          <select id="bsr-list" data-edit>
-            <option value="fashion/17681969011">时尚 › 女装总榜</option>
-            <option value="fashion/17681988011">女装 › 配饰</option>
-            <option value="fashion/17681990011">女装 › 包袋</option>
-            <option value="fashion/17681989011">女装 › 鞋履</option>
-            <option value="fashion/17681991011">女装 › 珠宝</option>
-            <option value="fashion/17681992011">女装 › 手表</option>
-            <option value="fashion/17681993011">女装 › 服装</option>
-            <option value="fashion">时尚总榜</option>
-          </select>
-          <button id="bsr-add" class="primary" data-edit>添加所选榜单</button>
-          <button id="bsr-tabs" data-edit>只添加已打开的畅销榜</button>
-        </div>
-        <p class="muted">其他类目请从右上角打开畅销榜，进入具体分类后添加。只记录榜内名次，不推算销量。</p>
-      </section>
-      <section id="amazon" role="tabpanel" aria-labelledby="tab-amazon" hidden>
-        <label class="input-label" for="amazon-input">葡语关键词、Amazon 巴西搜索链接或商品链接，每行一个</label>
-        <textarea id="amazon-input" data-edit rows="3" placeholder="organizador de gaveta"></textarea>
-        <div class="actions">
-          <button id="amazon-add" data-edit type="button">添加到队列</button>
-          <button id="amazon-tabs" data-edit type="button">添加已打开的 Amazon 页面</button>
-          <span class="muted">按网页排序采集，按 ASIN 去重。月购人数为估算档位。</span>
-        </div>
-      </section>
-      <section id="opened" role="tabpanel" aria-labelledby="tab-open">
+      <section id="opened" aria-label="已打开的 Shopee 列表">
         <div class="actions">
           <span id="open-count" role="status"></span>
           <button id="open-lists" data-edit type="button" hidden>追加到队列</button>
         </div>
         <div id="open-names"></div>
-      </section>
-      <section id="categories" role="tabpanel" aria-labelledby="tab-category" hidden>
-        <div class="actions">
-          <button id="discover" data-edit type="button">读取页面内的分类</button>
-          <button id="toggle-all" data-edit type="button" hidden>取消全选</button>
-          <button id="add-categories" data-edit type="button" disabled>添加选中</button>
-        </div>
-        <p id="discovery-feedback" class="muted feedback" role="status"></p>
-        <div id="category-choices" class="choices" aria-label="发现的分类"></div>
-      </section>
-
-      <section id="keywords" role="tabpanel" aria-labelledby="tab-keyword" hidden>
-        <div class="actions">
-          <select id="keyword-group" data-edit aria-label="关键词分组"></select>
-          <button id="add-group" data-edit type="button">添加这组</button>
-          <button id="add-all" data-edit type="button">添加全部预设</button>
-        </div>
-        <label class="input-label" for="custom">自定义搜索词或 Shopee 分类／搜索链接，每行一个</label>
-        <textarea id="custom" data-edit rows="3" placeholder="organizador de gaveta"></textarea>
-        <div class="actions">
-          <button id="add-custom" data-edit type="button">添加输入内容</button>
-        </div>
       </section>
       <p id="edit-feedback" class="feedback" role="status"></p>
     </section>
@@ -114,7 +56,6 @@
       </div>
       <div id="options" class="options">
         <label for="page-limit">每个入口最多 <input id="page-limit" data-edit type="number" min="1" max="50" value="4"> 页</label>
-        <label class="check"><input id="include-children" data-edit type="checkbox" checked> 自动加入列表中发现的子类</label>
       </div>
       <div class="run-toolbar">
         <div class="actions">
@@ -130,7 +71,7 @@
       <div id="queue-status" class="status" role="status">等待读取队列</div>
       <p class="muted small">保持此标签页和本地平台运行。遇到验证或访问受限时，处理当前采集页后再点继续。</p>
       <div class="actions" id="queue-tools">
-        <input id="find-entry" type="search" placeholder="搜索分类、关键词或链接" aria-label="搜索队列">
+        <input id="find-entry" type="search" placeholder="搜索列表或链接" aria-label="搜索队列">
         <select id="entry-filter" aria-label="按状态查看">
           <option value="">全部状态</option><option value="queued">等待</option>
           <option value="running">采集中</option><option value="paused">已暂停</option>

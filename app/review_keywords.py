@@ -51,7 +51,7 @@ STOPWORDS = set("""
     somente super tambem tanto todas todos tinha tido veio voce voces obrigado obrigada produto produtos adorei
     perfeito perfeita bom boa otimo otima amei legal bem simplesmente com alguma apenas dele deles dela delas
 """.split())
-STOPWORDS.update({"https", "http", "com", "shopee", "shein"})
+STOPWORDS.update({"https", "http", "com", "shopee"})
 WORD = re.compile(r"[^\W\d_]+", re.UNICODE)
 
 

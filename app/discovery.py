@@ -7,11 +7,9 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 
 SHOPEE_CARD_SOURCE = "/__latam_collector_dom__/listing"
-SHEIN_CARD_SOURCE = "/__latam_collector_dom__/product-list"
 PAGE_PRODUCT_SOURCE = "/__latam_collector_dom__/products"
 STOREFRONT_HOSTS = {
     "shopee": {"shopee.com.br", "www.shopee.com.br"},
-    "shein": {"br.shein.com", "www.br.shein.com"},
 }
 PRIVATE_PAGE = re.compile(
     r"^/(?:(?:buyer|my)/)?(?:account|api|cart|chat|checkout|login|logout|messages|orders?|purchase|"

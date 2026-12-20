@@ -10,7 +10,6 @@ let panelActive = true;
 let pendingRender = false;
 if (embedded) document.body.classList.add("integrated");
 const core = globalThis.LatAmQueue;
-const keywordGroups = globalThis.LatAmShopeeKeywords;
 const taskId = new URLSearchParams(location.search).get("current") || "";
 const currentMode = /^[a-f0-9-]{36}$/i.test(taskId);
 const STATE_KEY = currentMode ? core.CURRENT_TASK_PREFIX + taskId : "latamShopeeQueueV1";
@@ -24,117 +23,12 @@ const el = (id) => document.getElementById(id);
 const setText = (id, text) => { el(id).textContent = text; };
 const number = new Intl.NumberFormat("zh-CN");
 
-let state = { status: "idle", message: "", entries: [], currentKey: "", pageLimit: 4, includeChildren: true, needsReview: false };
+let state = { status: "idle", message: "", entries: [], currentKey: "", pageLimit: 4, needsReview: false };
 let controller = null;
-let choices = [];
 let editing = false;
-let discovering = false;
 let openLists = [];
 let scanId = 0;
 let scannedLists = false;
-let source = "opened";
-
-const tabs = [...document.querySelectorAll("#source-tabs button")];
-function switchSource(tab) {
-  source = tab.getAttribute("aria-controls");
-  const isAmazon = ["amazon","bsr"].includes(source);
-  el("listing-views").hidden = isAmazon;
-  el("source-home").href = isAmazon ? "https://www.amazon.com.br/" : core.HOME;
-  el("source-home").textContent = isAmazon ? "打开 Amazon 巴西站 ↗" : "打开 Shopee 巴西站 ↗";
-  if (source === "bsr") {
-    el("source-home").href = "https://www.amazon.com.br/gp/bestsellers";
-    el("source-home").textContent = "打开巴西畅销榜 ↗";
-  }
-  for (const button of tabs) {
-    const active = button === tab;
-    button.setAttribute("aria-selected", String(active));
-    button.tabIndex = active ? 0 : -1;
-    el(button.getAttribute("aria-controls")).hidden = !active;
-  }
-  setText("edit-feedback", "");
-  render();
-}
-tabs.forEach((tab, index) => {
-  tab.onclick = () => switchSource(tab);
-  tab.onkeydown = event => {
-    const next = { ArrowRight: index + 1, ArrowLeft: index - 1, Home: 0, End: tabs.length - 1 }[event.key];
-    if (next === undefined) return;
-    event.preventDefault();
-    const target = tabs[(next + tabs.length) % tabs.length];
-    target.focus();
-    switchSource(target);
-  };
-});
-
-function renderCategories() {
-  const roots = new Map();
-  for (const [index, entry] of choices.entries()) {
-    let level = roots;
-    let node;
-    for (const id of entry.scope.slice("category:".length).split(".")) {
-      if (!level.has(id)) level.set(id, { name: "分类 " + id, children: new Map(), indices: [] });
-      node = level.get(id);
-      level = node.children;
-    }
-    // Keep distinct sort and price variants selectable under their category.
-    node.name = entry.label;
-    node.indices.push(index);
-  }
-  function draw(level, parent) {
-    const sorted = [...level.values()].sort((a, b) => a.name.localeCompare(b.name, "pt-BR"));
-    for (const node of sorted) {
-      let content = parent;
-      if (node.children.size) {
-        const group = document.createElement("details");
-        const summary = document.createElement("summary");
-        const toggle = document.createElement("button");
-        toggle.type = "button";
-        toggle.dataset.edit = "";
-        toggle.className = "quiet";
-        summary.append(node.name, " · " + node.children.size + " 个子类", toggle);
-        content = document.createElement("div");
-        content.className = "branch";
-        group.append(summary, content);
-        parent.append(group);
-        toggle.onclick = event => {
-          event.preventDefault();
-          const check = Boolean(content.querySelector("input:not(:checked)"));
-          for (const box of content.querySelectorAll("input")) box.checked = check;
-          updateGroups();
-          render();
-        };
-      }
-      for (const index of node.indices) {
-        const label = document.createElement("label");
-        const checkbox = document.createElement("input");
-        checkbox.type = "checkbox";
-        checkbox.checked = true;
-        checkbox.value = String(index);
-        label.append(checkbox, node.children.size ? "本级 · " + node.name : node.name);
-        label.title = choices[index].url;
-        content.append(label);
-      }
-      draw(node.children, content);
-    }
-  }
-  const rows = document.createDocumentFragment();
-  draw(roots, rows);
-  el("category-choices").replaceChildren(rows);
-  updateGroups();
-}
-
-function updateGroups() {
-  for (const group of el("category-choices").querySelectorAll("details")) {
-    const total = group.querySelectorAll("input").length;
-    const count = group.querySelectorAll("input:checked").length;
-    const action = count === total ? "取消整组" : "全选整组";
-    group.querySelector("summary button").textContent = `${action} ${count}/${total}`;
-  }
-}
-
-function checkedCategories() {
-  return [...el("category-choices").querySelectorAll("input:checked")].map(input => choices[Number(input.value)]);
-}
 
 async function scanLists() {
   if (currentMode) return;
@@ -167,21 +61,17 @@ async function scanLists() {
 async function load() {
   const data = await stateStore.get(STATE_KEY);
   if (data[STATE_KEY]) state = data[STATE_KEY];
-  // Legacy BSR runs saved comma-separated ASINs and could mark a lazy tail as complete.
-  if (!currentMode && state.status !== "running") {
-    for (const entry of state.entries) {
-      if (entry.kind !== "bsr" || !entry.pages.length || entry.pages[0].startsWith("bsr:")) continue;
-      const sizes = entry.pages.map(page=>page.split(",").length);
-      if (sizes.length === 2 && sizes[0] === 50 && [30,38,46].includes(sizes[1])) {
-        entry.pages.pop();
-        entry.saved = Math.max(0,entry.saved-sizes[1]);
-        entry.status = "queued";
-        entry.message = "旧版末页未确认完整，继续时从第 2 页补采";
-        if (state.status === "done") state.status = "idle";
-        if (state.status !== "paused") state.message = entry.message;
-      }
-      entry.pages = entry.pages.map((_,i)=>"bsr:"+(i+1));
+  const legacy = state.entries.filter(entry => !core.listingEntry(entry.url));
+  if (legacy.length) {
+    const old = (await chrome.storage.local.get("leidaRetiredQueueV039")).leidaRetiredQueueV039 || [];
+    await chrome.storage.local.set({ leidaRetiredQueueV039: [...old, ...legacy] });
+    state.entries = state.entries.filter(entry => core.listingEntry(entry.url));
+    if (!state.entries.some(entry => entry.key === state.currentKey)) {
+      state.currentKey = "";
+      state.status = "idle";
+      state.message = "已停用旧平台队列，仅保留 Shopee 入口。";
     }
+    await stateStore.set({ [STATE_KEY]: state });
   }
 }
 
@@ -206,25 +96,16 @@ function render() {
     added += entry.added || 0;
     skipped += entry.skipped || 0;
   }
-  for (const input of document.querySelectorAll("[data-edit],#category-choices input")) input.disabled = locked;
-  el("discover").disabled = locked || discovering;
-  const selected = checkedCategories();
-  el("add-categories").disabled = locked || !selected.length;
-  el("toggle-all").hidden = !choices.length;
-  el("toggle-all").textContent = selected.length === choices.length ? "取消全选" : "全选";
+  for (const input of document.querySelectorAll("[data-edit]")) input.disabled = locked;
   el("open-lists").hidden = !hasPending() || !openLists.length;
-  const available = source === "opened" ? openLists.length : source === "categories" && selected.length;
-  if (choices.length) setText("discovery-feedback", `已选 ${selected.length} / ${choices.length} 个分类`);
-  el("complete-sorts").disabled = locked || !state.entries.some(item => !item.site);
-  el("complete-sorts").hidden = ["amazon","bsr"].includes(source);
-  el("include-children").closest("label").hidden = ["amazon","bsr"].includes(source);
+  const available = openLists.length;
+  el("complete-sorts").disabled = locked || !state.entries.length;
   el("clear-done").disabled = locked || done === 0;
   el("requeue-done").disabled = locked || done === 0;
-  el("start").disabled = locked || discovering || (!hasPending() && !available);
+  el("start").disabled = locked || (!hasPending() && !available);
   el("start").textContent = state.status === "paused" ? "继续采集" : "一键开始";
   if (!hasPending() && !currentMode) {
-    if (source === "categories" && selected.length) el("start").textContent = `采集勾选的 ${selected.length} 个分类`;
-    else if (source === "opened" && openLists.length) el("start").textContent = `采集已打开的 ${openLists.length} 个列表`;
+    if (openLists.length) el("start").textContent = `采集已打开的 ${openLists.length} 个列表`;
   }
   el("return-worker").hidden = currentMode || !current || state.status !== "paused";
   el("return-worker").disabled = locked;
@@ -234,23 +115,15 @@ function render() {
   if (state.status === "stopped" && !running && hasPending()) el("start").textContent = "重新开始";
   el("show-worker").disabled = currentMode ? !state.entries.length : !current && !state.entries.some((entry) => entry.pages.length);
   if (document.activeElement !== el("page-limit")) el("page-limit").value = state.pageLimit;
-  el("include-children").checked = state.includeChildren;
   setText("queue-stats", `已结束 ${done}/${state.entries.length} 个入口 · 入库 ${number.format(saved)} 条次 · 新增 ${number.format(added)} 件 · 跳过 ${number.format(skipped)} 条次`);
   el("queue-status").dataset.status = state.status;
   el("completion").max = state.entries.length || 1;
   el("completion").value = done;
   el("completion").hidden = currentMode || !state.entries.length;
   const message = running && current ? `${current.label} · ${current.message}` : state.message;
-  const hint = {
-    opened: openLists.length ? "同一列表的不同分页只采一次。" : "请先打开 Shopee 分类页或搜索结果页。",
-    categories: selected.length ? "按所选排序采集勾选的分类。" : "读取分类后，展开大类勾选需要的子类。",
-    bsr: "选择畅销榜加入队列，或添加浏览器中已打开的分类榜单。",
-    amazon: "添加 Amazon 关键词或公开商品页面后开始采集。",
-    keywords: "先将关键词或链接添加到队列。"
-  }[source];
   let statusText = message || "已加入队列，点击开始采集。";
   if (currentMode) statusText = message || "等待当前列表加载。";
-  else if (!hasPending()) statusText = state.status === "done" ? "队列已完成。可重采已结束的入口。" : hint;
+  else if (!hasPending()) statusText = state.status === "done" ? "队列已完成。可重采已结束的入口。" : (openLists.length ? "同一列表的不同分页只采一次。" : "请先打开 Shopee 分类页或搜索结果页。");
   if (state.needsReview && !running && !currentMode) {
     statusText += " 如需结束，点「停止队列」或直接移除入口。";
   }
@@ -312,8 +185,7 @@ function renderEntries() {
     const kind = entry.kind === "category" ? "分类" : "搜索";
     const sortBy = new URL(entry.url).searchParams.get("sortBy");
     const sort = " · " + ({ ctime: "最新", sales: "热销", price: "价格" }[sortBy] || (sortBy ? "原排序" : "热门"));
-    tag.textContent = entry.site === "amazon_br" ? "Amazon · " + (entry.kind === "asin" ? "商品" : entry.kind === "bsr" ? "BSR" : "搜索") :
-      kind + sort + (entry.refreshProducts ? " · 更新销量" : "");
+    tag.textContent = kind + sort + (entry.refreshProducts ? " · 更新销量" : "");
     const link = document.createElement("a");
     link.href = entry.url;
     link.target = "_blank";
@@ -447,23 +319,6 @@ function addEntries(entries) {
   return count;
 }
 
-function enqueue(entries, ignored = 0) {
-  return exclusive(async () => {
-    const count = addEntries(entries);
-    if (count && state.status === "done") {
-      state.status = "idle";
-      state.message = "";
-    }
-    await save();
-    const repeats = entries.length - count;
-    setText("edit-feedback", `已添加 ${count} 个入口${repeats ? `，重复 ${repeats} 个` : ""}${ignored ? `，跳过 ${ignored} 个无效链接` : ""}。`);
-  });
-}
-
-function enqueueDiscovery(entries, ignored = 0) {
-  return enqueue(core.discoveryEntries(entries, el("listing-mode").value), ignored);
-}
-
 async function messageTab(tabId, type, extra = {}) {
   try {
     return await chrome.tabs.sendMessage(tabId, { type, ...extra }, { frameId: 0 });
@@ -472,34 +327,8 @@ async function messageTab(tabId, type, extra = {}) {
   }
 }
 
-async function discover() {
-  discovering = true;
-  render();
-  try {
-    const tabs = await chrome.tabs.query({ url: ["https://shopee.com.br/*", "https://www.shopee.com.br/*"] });
-    const replies = await Promise.all(tabs.map((tab) => messageTab(tab.id, "LATAM_QUEUE_CATEGORIES")));
-    const found = new Map();
-    for (const reply of replies) {
-      for (const entry of reply?.entries || []) {
-        if (!found.has(entry.key)) found.set(entry.key, entry);
-      }
-    }
-    choices = [...found.values()];
-    renderCategories();
-    setText("discovery-feedback", choices.length ? `找到 ${choices.length} 个分类链接，默认全部勾选。` : "暂未读到分类。打开或刷新 Shopee 分类页后再试。");
-  } catch (_) {
-    setText("discovery-feedback", "暂时无法读取已打开的 Shopee 标签页。");
-  } finally {
-    discovering = false;
-    render();
-  }
-}
-
-function workerKey() {
-  return state.entries.find(e => e.key === state.currentKey)?.site === "amazon_br" ? "leidaAmazonBrTab" : WORKER_KEY;
-}
 async function workerTab() {
-  const id = currentMode ? state.sourceTabId : (await chrome.storage.session.get(workerKey()))[workerKey()];
+  const id = currentMode ? state.sourceTabId : (await chrome.storage.session.get(WORKER_KEY))[WORKER_KEY];
   if (!Number.isInteger(id)) return null;
   try {
     return await chrome.tabs.get(id);
@@ -510,7 +339,7 @@ async function workerTab() {
 
 async function detachWorker() {
   const keys = [core.REFRESH_TARGET_KEY, CONTROL_KEY];
-  if (!currentMode) keys.push(WORKER_KEY, "leidaAmazonBrTab");
+  if (!currentMode) keys.push(WORKER_KEY);
   await chrome.storage.session.remove(keys);
 }
 
@@ -528,10 +357,9 @@ async function setRefreshTarget(entry, tabId, signal) {
 
 async function openWorker(entry, active, refresh = false, signal) {
   signal?.throwIfAborted();
-  if (entry.site) refresh = false;
   const tab = await chrome.tabs.create({ url: refresh ? "about:blank" : entry.url, active });
   signal?.throwIfAborted();
-  await chrome.storage.session.set({ [entry.site === "amazon_br" ? "leidaAmazonBrTab" : WORKER_KEY]: tab.id });
+  await chrome.storage.session.set({ [WORKER_KEY]: tab.id });
   if (refresh) {
     await setRefreshTarget(entry, tab.id, signal);
     signal?.throwIfAborted();
@@ -708,49 +536,13 @@ function runIO(signal) {
     throw new core.QueuePause("本页已入库。暂未识别到分页控件，请查看采集页后继续。", true);
   }
 
-  async function addChildren(entry) {
-    const result = await messageTab(tabId, "LATAM_QUEUE_CATEGORIES");
-    signal.throwIfAborted();
-    const children = (result?.entries || []).filter((child) => child.scope.startsWith(entry.scope + "."));
-    const mode = entry.discoveryMode || (core.listingEntry(entry.url)?.newest ? "newest" : "original");
-    addEntries(core.discoveryEntries(children, mode)); // Persist together with the page checkpoint.
-  }
-
-  return { arrive, read, next, addChildren, save };
+  return { arrive, read, next, save };
 }
 
-for (const [index, [group, words]] of keywordGroups.entries()) {
-  el("keyword-group").add(new Option(`${group}（${words.length} 词）`, index));
-}
-el("add-group").onclick = () => enqueueDiscovery(keywordGroups[el("keyword-group").value][1].map(core.keywordEntry));
-el("add-all").onclick = () => enqueueDiscovery(keywordGroups.flatMap(([, words]) => words.map(core.keywordEntry)));
-el("add-custom").onclick = async () => {
-  const lines = el("custom").value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-  const entries = lines.map((line) => /^(?:[a-z][\w+.-]*:|\/\/|www\.|shopee\.com\.br\/)/i.test(line)
-    ? core.listingEntry(/^https:\/\//i.test(line) ? line : "https://" + line)
-    : core.keywordEntry(line)).filter(Boolean);
-  if (lines.length) await enqueueDiscovery(entries, lines.length - entries.length);
-};
-el("discover").onclick = discover;
-el("add-categories").onclick = () => enqueueDiscovery(checkedCategories());
-el("category-choices").onchange = () => {
-  updateGroups();
-  render();
-};
-el("toggle-all").onclick = () => {
-  const check = checkedCategories().length !== choices.length;
-  for (const input of el("category-choices").querySelectorAll("input")) input.checked = check;
-  updateGroups();
-  render();
-};
 el("page-limit").onchange = () => {
   const value = pageLimit(el("page-limit").value);
   el("page-limit").value = value;
   return exclusive(async () => { state.pageLimit = value; await save(); });
-};
-el("include-children").onchange = () => {
-  const value = el("include-children").checked;
-  return exclusive(async () => { state.includeChildren = value; await save(); });
 };
 function filterEntries() {
   selectionAnchor = null;
@@ -846,46 +638,6 @@ el("requeue-done").onclick = () => exclusive(async () => {
   if (state.status === "done") Object.assign(state, { status: "idle", message: "已加入重采入口。开始后会更新已采集商品的销量和价格。" });
   await save();
 });
-function queueIO(signal) {
-  const shopee = runIO(signal);
-  let amazon;
-  const adapter = entry => entry.site === "amazon_br" ? (amazon ??= amazonIO(signal)) : shopee;
-  return {
-    arrive: (entry, ...args) => adapter(entry).arrive(entry, ...args),
-    read: (entry, ...args) => adapter(entry).read(entry, ...args),
-    next: (entry, ...args) => adapter(entry).next(entry, ...args),
-    addChildren: shopee.addChildren, save
-  };
-}
-
-el("bsr-add").onclick = () => {
-  const select = el("bsr-list");
-  const board = LeidaAmazon.entry("https://www.amazon.com.br/gp/bestsellers/"+select.value);
-  board.label = select.selectedOptions[0].textContent;
-  return enqueue([board],0);
-};
-el("bsr-tabs").onclick = async () => {
-  const pages = await chrome.tabs.query({url:["https://www.amazon.com.br/*","https://amazon.com.br/*"]});
-  const boards = pages.flatMap(tab => {
-    const board = LeidaAmazon.entry(tab.url);
-    if (board?.kind !== "bsr") return [];
-    board.label = tab.title || board.label;
-    return [board];
-  });
-  if (!boards.length) return setText("edit-feedback","请先打开具体分类的 Amazon 巴西畅销榜。");
-  return enqueue(boards,0);
-};
-function addAmazon(lines) {
-  const items = lines.map(line => LeidaAmazon.entry(line)).filter(Boolean);
-  if (!items.length) return setText("edit-feedback", "请填写关键词或打开 Amazon 巴西搜索页、商品页。");
-  return enqueue(items, lines.length - items.length);
-}
-el("amazon-add").onclick = () => addAmazon(el("amazon-input").value.split(/\r?\n/).map(s=>s.trim()).filter(Boolean));
-el("amazon-tabs").onclick = async () => {
-  const tabs = await chrome.tabs.query({url:["https://www.amazon.com.br/*","https://amazon.com.br/*"]});
-  return addAmazon(tabs.filter(t=>LeidaAmazon.entry(t.url)?.kind !== "bsr").map(t=>t.url));
-};
-
 async function startRun() {
   if (!hasPending()) return;
   controller = new AbortController();
@@ -893,7 +645,7 @@ async function startRun() {
   state.message = "";
   render();
   try {
-    await core.runQueue(state, queueIO(controller.signal), controller.signal);
+    await core.runQueue(state, runIO(controller.signal), controller.signal);
   } finally {
     const stopped = controller.signal.reason === "stop";
     controller = null;
@@ -903,13 +655,10 @@ async function startRun() {
 }
 
 function startFromSources(fromTabs) {
-  const useTabs = fromTabs || source === "opened";
-  const selected = source === "categories" ? checkedCategories() : [];
   return exclusive(async () => {
     if (!fromTabs && hasPending()) return startRun();
-    if (!useTabs && !selected.length) return;
-    if (useTabs) await scanLists();
-    const sources = useTabs ? openLists : selected;
+    await scanLists();
+    const sources = openLists;
     if (!sources.length) {
       setText("open-count", "请先打开 Shopee 分类或搜索结果页。");
       return;
@@ -967,17 +716,6 @@ el("stop").onclick = () => control("stop");
 el("return-worker").onclick = () => exclusive(async () => {
   const entry = state.entries.find(item => item.key === state.currentKey);
   if (state.status !== "paused" || !entry) return;
-  if (entry.site === "amazon_br") {
-    const tab = await workerTab();
-    if (!tab) await openWorker(entry, true);
-    else {
-      const existing = LeidaAmazon.entry(tab.url);
-      if (existing && existing.key !== entry.key) await chrome.tabs.update(tab.id,{url:entry.url,active:true});
-      else await chrome.tabs.update(tab.id,{active:true});
-      await chrome.windows.update(tab.windowId,{focused:true});
-    }
-    return;
-  }
   if (!core.listingEntry(entry.url)) return;
   let worker = await workerTab();
   try {
@@ -1039,14 +777,6 @@ chrome.storage.onChanged.addListener((changes, area) => {
     for (const id of ["listing-views", "sources", "options", "complete-sorts", "clear-done", "requeue-done", "operations"]) el(id).hidden = true;
   }
   await load();
-  if (currentMode && state.entries[0]?.site === "amazon_br") {
-    document.title = "Amazon 巴西当前列表 · Leida";
-    setText("page-title", "Amazon 巴西当前列表");
-    if (state.entries[0].kind === "bsr") {
-      setText("page-title","Amazon BSR 畅销榜");
-      setText("page-description","从当前页开始逐页读取榜内排名，按 ASIN 去重。");
-    } else setText("page-description", "从原标签页当前页开始，逐页采集至末页。月购人数为公开估算档位。");
-  }
   render();
   if (!currentMode) {
     let scanTimer;

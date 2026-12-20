@@ -16,8 +16,11 @@ MODEL_DOWNLOADS = (
 )
 MODEL_FILES = ("sentencepiece.model", "model/config.json", "model/shared_vocabulary.json", "model/model.bin")
 TEXT_COMMENTS = "trim(r.comment)<>''"
+FAVORITE_COMMENTS = """r.platform='shopee' AND EXISTS (
+    SELECT 1 FROM products p WHERE p.platform='shopee' AND p.is_favorite=1
+    AND p.shop_id=r.shop_id AND p.item_id=r.item_id) AND """ + TEXT_COMMENTS
 PRODUCT_COMMENTS = """(r.platform,r.shop_id,r.item_id) =
-    (SELECT platform,shop_id,item_id FROM products WHERE id=?) AND """ + TEXT_COMMENTS
+    (SELECT platform,shop_id,item_id FROM products WHERE id=? AND platform='shopee' AND is_favorite=1) AND """ + TEXT_COMMENTS
 TRANSLATION_JOIN = "LEFT JOIN review_translations t ON t.review_id=r.id AND t.source_text=r.comment"
 
 _lock = threading.Lock()
@@ -93,7 +96,7 @@ class LocalTranslator:
 
 
 def keywords(product_id: int | None = None) -> list[dict]:
-    where, values = (TEXT_COMMENTS, ()) if product_id is None else (PRODUCT_COMMENTS, (product_id,))
+    where, values = (FAVORITE_COMMENTS, ()) if product_id is None else (PRODUCT_COMMENTS, (product_id,))
     with database.connect() as db:
         rows = db.execute("SELECT r.comment,r.rating FROM reviews r WHERE " + where, values)
         terms = summarize_keywords(rows)

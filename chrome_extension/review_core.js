@@ -3,7 +3,6 @@
 
   const LOCAL_ORIGIN = "http://127.0.0.1:8765";
   const SHOPEE = new Set(["shopee.com.br", "www.shopee.com.br"]);
-  const SHEIN = new Set(["br.shein.com", "www.br.shein.com"]);
   const REVIEW_SECTION = [
     ".product-ratings", "#product-ratings", "#product-reviews", "#product-review", "#comment",
     ".product-intro__reviews", ".common-reviews", ".product-review", ".product-comment",
@@ -39,28 +38,20 @@
       const match = /^\/product\/(\d+)\/(\d+)\/?$/i.exec(url.pathname) || /-i\.(\d+)\.(\d+)\/?$/i.exec(url.pathname);
       if (match) return { platform: "shopee", shop_id: match[1], item_id: match[2], url: url.href };
     }
-    if (SHEIN.has(url.hostname)) {
-      const match = /-p-(\d+)(?:\.html)?\/?$/i.exec(url.pathname);
-      const queryId = /^\/(?:product|goods)(?:\/detail|\.html)?\/?$/i.test(url.pathname)
-        ? url.searchParams.get("goods_id") || url.searchParams.get("product_id") : "";
-      const itemId = match?.[1] || queryId;
-      if (/^\d+$/.test(itemId)) return { platform: "shein", item_id: itemId, url: url.href };
-    }
     return null;
   }
 
   function sameProduct(value, expected, base) {
     const page = productPage(value, base);
     return Boolean(page && page.platform === expected?.platform && page.item_id === String(expected.item_id) &&
-      (page.platform === "shein" || page.shop_id === String(expected.shop_id)));
+      page.shop_id === String(expected.shop_id));
   }
 
   function reviewListResponse(value) {
     const url = publicUrl(value);
     if (!url) return false;
     const path = url.pathname.toLowerCase().replace(/\/$/, "");
-    return (SHOPEE.has(url.hostname) && path.endsWith("/get_ratings")) ||
-      (SHEIN.has(url.hostname) && ["/api/comment/abccommentinfo/query", "/product/get_goods_comment_offset", "/product/get_goods_review_detail"].includes(path));
+    return SHOPEE.has(url.hostname) && path.endsWith("/get_ratings");
   }
 
   function normalize(value) {

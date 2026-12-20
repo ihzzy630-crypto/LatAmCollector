@@ -78,7 +78,17 @@
         if (result?.platform === "shopee" && result.sales_counts && products && pageUrl) {
           const source = capture.source_url.includes("__latam_collector_dom__") ? "页面卡片" :
             /pdp\/get_pc|item\/get/.test(capture.source_url) ? "详情响应" : "列表响应";
-          salesReading = { ...result.sales_counts, source, products, page:pageUrl.split("#")[0] };
+          const page = pageUrl.split("#")[0];
+          const samePage = salesReading?.page === page;
+          // A delayed redraw with a rounded card count must not replace the
+          // more informative list response for the same page in the popup.
+          const fallback = samePage && source === "页面卡片" && salesReading.source !== source &&
+            (salesReading.historical || salesReading.monthly) &&
+            !(result.sales_counts.monthly && !salesReading.monthly);
+          if (!fallback && (!samePage || result.sales_counts.historical || result.sales_counts.monthly ||
+              !(salesReading.historical || salesReading.monthly))) {
+            salesReading = { ...result.sales_counts, source, products, page };
+          }
         }
         if (reviewReceipt) {
           reviewReceipt.batch = response.result?.review_batch;
@@ -138,13 +148,21 @@
         reviews.pageIssue(location.href, document.body.innerText)) return;
     const stamp = new Date().toISOString();
     for (const [key, product] of productCards.scan(document, page)) {
-      const value = page.platform === "shein" ? product.sale_price : product.price_brl;
+      const value = product.price_brl;
       const price = Number.isFinite(value) && value > 0 ? value : null;
-      const waiting = entry.pending.get(key);
-      const seen = entry.accepted.has(key);
-      if (price === null && (seen || waiting)) continue;
-      if (waiting ? waiting.price !== price : !seen || entry.accepted.get(key) !== price) {
-        entry.pending.set(key, { product, price, stamp });
+      const previous = entry.pending.get(key) || entry.accepted.get(key);
+      // Sales can arrive after the price (or change while the price is unchanged).
+      // Missing values during a redraw do not constitute a new reading.
+      const total = product.historical_sold ?? product.historical_sold_text;
+      const rating = product.item_rating?.rating_star;
+      const reviewCount = product.item_rating?.rating_count?.[0];
+      const monthly = product.monthly_sold ?? product.monthly_sold_text;
+      if (!previous || (price !== null && previous.price !== price) ||
+          (rating != null && rating !== previous.rating) || (reviewCount != null && reviewCount !== previous.reviewCount) ||
+          (total != null && total !== previous.total) || (monthly != null && monthly !== previous.monthly)) {
+        entry.pending.set(key, { product, price: price ?? previous?.price, stamp,
+          rating: rating ?? previous?.rating, reviewCount: reviewCount ?? previous?.reviewCount,
+          total: total ?? previous?.total, monthly: monthly ?? previous?.monthly });
       }
     }
     if (entry.saving || entry.retryAt > Date.now() || !entry.pending.size) return;
@@ -168,7 +186,7 @@
     entry.priceChanges += Number(result.price_changes) || 0;
     for (const [key, reading] of batch) {
       if (entry.pending.get(key) === reading) entry.pending.delete(key);
-      entry.accepted.set(key, reading.price);
+      entry.accepted.set(key, { price: reading.price, total: reading.total, monthly: reading.monthly });
     }
     if (entry.pending.size) scheduleProductScan();
   }
@@ -191,8 +209,7 @@
       if (!data || typeof data !== "object") return;
       const url = new URL(String(data.source_url || ""));
       const host = url.hostname.toLowerCase();
-      const allowed = host === "shopee.com.br" || host.endsWith(".shopee.com.br") ||
-        host === "br.shein.com" || host.endsWith(".br.shein.com");
+      const allowed = host === "shopee.com.br" || host.endsWith(".shopee.com.br");
       if (!allowed) return;
       forwardCapture(data);
     } catch (_) {
@@ -225,11 +242,6 @@
   });
 
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-    if (message?.type === "LATAM_GET_SHEIN_STATUS") {
-      const status = readMainStatus();
-      sendResponse({ ok: Boolean(status), status: status && { ...status, recognition: observationForTab() } });
-      return false;
-    }
     if (message?.type === "LATAM_GET_SHOPEE_STATUS") {
       let status = readMainStatus();
       if (status?.status === "idle" && queue.listingCards(document, location.href).items.length) {
@@ -241,12 +253,6 @@
     }
     if (message?.type === "LATAM_QUEUE_STATUS") {
       sendResponse(queuePageState());
-      return false;
-    }
-    if (message?.type === "LATAM_QUEUE_CATEGORIES") {
-      const status = readMainStatus();
-      const entries = status?.status === "blocked" ? [] : queue.categoryLinks(document, location.href);
-      sendResponse({ entries });
       return false;
     }
     if (message?.type === "LATAM_QUEUE_PREPARE") {

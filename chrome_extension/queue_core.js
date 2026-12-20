@@ -119,7 +119,6 @@
     let added = 0;
     for (const item of state.entries) {
       expanded.push(item);
-      if (item.site) continue;
       item.discoveryMode = "all";
       for (const variant of discoveryEntries([item], "all")) {
         if (existing.has(variant.key)) continue;
@@ -143,26 +142,13 @@
   }
 
   function currentListingTask(tab) {
-    const amazon = globalThis.LeidaAmazon?.entry(tab?.url);
-    const listing = ["search","bsr"].includes(amazon?.kind) ? amazon : listingEntry(tab?.url);
+    const listing = listingEntry(tab?.url);
     if (!listing || !Number.isInteger(tab.id)) return null;
-    const entry = queuedEntry(amazon ? listing : { ...listing, url: tab.url });
+    const entry = queuedEntry({ ...listing, url: tab.url });
     return {
       status: "idle", message: "", entries: [entry], currentKey: entry.key,
-      pageLimit: 0, includeChildren: false, needsReview: false, sourceTabId: tab.id
+      pageLimit: 0, needsReview: false, sourceTabId: tab.id
     };
-  }
-
-  function categoryLinks(document, page) {
-    if (!publicShopeeUrl(page)) return [];
-    const found = new Map();
-    for (const link of document.querySelectorAll('a[href*="-cat."],a[href*="/category/"]')) {
-      const entry = listingEntry(link.getAttribute("href"), link.innerText || link.textContent, page);
-      if (entry?.kind === "category" && !found.has(entry.key)) found.set(entry.key, entry);
-    }
-    const current = listingEntry(page);
-    if (current?.kind === "category" && !found.has(current.key)) found.set(current.key, current);
-    return [...found.values()];
   }
 
   function listingReceipt(sourceUrl, pageUrl, payload) {
@@ -241,12 +227,14 @@
           link.innerText?.split(/\r?\n/).find(Boolean));
         const text = listingCardText(document, card);
         const price = /R\$\s*(\d+(?:\s*\.\s*\d{3})*(?:\s*,\s*\d{1,2})?)/i.exec(text)?.[1];
-        const sales = /(\d+(?:\s*[.,]\s*\d+)*\s*(?:milh[ãõ](?:o|es)|mil|mi|k)?\s*\+?)\s*vendid[oa]s?(?<monthly>\s*\/\s*m[êe]s)?/i.exec(text);
+        const sales = /(\d+(?:\s*[.,]\s*\d+)*\s*(?:milh[ãõ](?:o|es)|mil|mi|k)?\s*\+?)\s*(?:vendid[oa](?:s|\(s\))?|sold)(?<monthly>\s*(?:\/|por|per)\s*(?:m[êe]s|month))?/i.exec(text);
         const item = { shopid, itemid, name };
         if (price) item.price = Number(price.replace(/\./g, "").replace(",", ".").replace(/\s+/g, ""));
         const image = photo?.currentSrc || photo?.src;
         if (image?.startsWith("https://")) item.image_url = image;
-        if (sales) {
+        if (globalThis.LatAmProductCards?.shopeeSales) {
+          Object.assign(item, globalThis.LatAmProductCards.shopeeSales(text));
+        } else if (sales) {
           const metric = sales.groups?.monthly ? "monthly_sold" : "historical_sold";
           const digits = sales[1].trim().replace(/\s*([.,])\s*/g, "$1");
           if (/^\d+(?:\.\d{3})*$/.test(digits)) item[metric] = Number(digits.replace(/\./g, ""));
@@ -363,10 +351,6 @@
           const page = await interruptible(signal, () => io.read(item, previous));
           signal.throwIfAborted();
           state.needsReview = false;
-          if (state.includeChildren && previous === "" && item.kind === "category") {
-            await interruptible(signal, () => io.addChildren(item));
-            signal.throwIfAborted();
-          }
           if (page.incomplete) {
             item.status = "queued";
             item.message = page.incomplete;
@@ -430,6 +414,6 @@
 
   globalThis.LatAmQueue = {
     HOME, CURRENT_TASK_PREFIX, REFRESH_TARGET_KEY, CARD_SOURCE, publicShopeeUrl, checkVerification, listingEntry, keywordEntry, discoveryEntries,
-    queuedEntry, completeSorts, currentListingTask, categoryLinks, listingReceipt, listingCards, listingPagination, QueuePause, stopQueue, runQueue
+    queuedEntry, completeSorts, currentListingTask, listingReceipt, listingCards, listingPagination, QueuePause, stopQueue, runQueue
   };
 })();

@@ -9,7 +9,7 @@
   <header class="popup-header">
     <span class="popup-mark" aria-hidden="true">L</span>
     <h1>Leida 助手</h1>
-    <small>v0.10.38</small>
+    <small>v0.10.40</small>
   </header>
   <section class="box" aria-label="连接状态">
     <div class="row"><span>本地平台</span><b id="platform">检查中…</b></div>
@@ -23,7 +23,6 @@
     <div class="progress" aria-hidden="true"><i id="bulk-bar"></i></div>
     <p class="muted" id="bulk-state" role="status">先打开并刷新分类页或搜索结果页</p>
     <div class="actions bulk-actions" id="bulk-actions"><button id="bulk-start" disabled>开始全部采集</button><button id="bulk-stop" class="secondary" disabled>暂停</button></div>
-    <button id="amazon-once" class="secondary" hidden>仅采集本页</button>
     <p class="muted" id="bulk-help">遇到页面错误或验证会暂停。恢复正常商品列表后可继续。</p>
   </section>
   <section class="box">
@@ -46,7 +45,6 @@
       <button id="shopee-home" class="secondary">Shopee 巴西首页</button>
     </div>
   </footer>
-  <script src="amazon_market.js"></script>
   <script src="queue_core.js"></script>
   <script src="popup.js"></script>
 </body>

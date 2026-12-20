@@ -8,6 +8,7 @@ from pathlib import Path
 from .categories import classify_stored_product
 from .collection_categories import collection_path, save_collection_path
 from .product_dates import listing_time
+from .sales_history import initialize_samples
 from .review_keywords import review_terms
 
 
@@ -81,22 +82,6 @@ def initialize() -> None:
                 last_changed_at TEXT,
                 imported_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 UNIQUE(platform, shop_id, item_id)
-            );
-
-            CREATE TABLE IF NOT EXISTS amazon_bsr (
-                product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
-                board TEXT NOT NULL, label TEXT NOT NULL,
-                position INTEGER NOT NULL CHECK(position BETWEEN 1 AND 100),
-                observed_at TEXT NOT NULL,
-                PRIMARY KEY(product_id,board)
-            );
-            CREATE UNIQUE INDEX IF NOT EXISTS amazon_board_order ON amazon_bsr(board,position);
-            CREATE TABLE IF NOT EXISTS amazon_monthly_badges (
-                product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
-                observed_day TEXT NOT NULL,
-                observed_at TEXT NOT NULL,
-                threshold INTEGER NOT NULL CHECK(threshold>0),
-                PRIMARY KEY(product_id, observed_day)
             );
 
             CREATE TABLE IF NOT EXISTS product_monthly_observations (
@@ -187,18 +172,6 @@ def initialize() -> None:
                 translated_text TEXT NOT NULL
             );
 
-            CREATE TABLE IF NOT EXISTS tasks (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                name TEXT NOT NULL,
-                platform TEXT NOT NULL,
-                task_type TEXT NOT NULL,
-                schedule TEXT,
-                status TEXT NOT NULL DEFAULT '待配置',
-                config_json TEXT,
-                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-            );
-
             CREATE TABLE IF NOT EXISTS logs (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 level TEXT NOT NULL DEFAULT 'INFO',
@@ -222,6 +195,8 @@ def initialize() -> None:
                 ON products(platform, category, price, historical_sold, created_at);
             CREATE INDEX IF NOT EXISTS idx_products_monthly
                 ON products(monthly_sold, rating, review_count);
+            CREATE INDEX IF NOT EXISTS idx_products_platform_monthly_fast
+                ON products(platform, monthly_sold DESC, id DESC);
             CREATE INDEX IF NOT EXISTS idx_products_item ON products(platform, item_id);
             CREATE INDEX IF NOT EXISTS idx_reviews_date ON reviews(review_time);
             CREATE INDEX IF NOT EXISTS idx_reviews_product ON reviews(platform, shop_id, item_id, review_time);
@@ -258,6 +233,9 @@ def initialize() -> None:
         # Create these only after legacy databases have received the columns above.
         db.execute("""CREATE INDEX IF NOT EXISTS idx_products_radar
                       ON products(monthly_sold, id, price, category, created_at, monthly_sold_estimated)""")
+        db.execute("""CREATE INDEX IF NOT EXISTS idx_products_dashboard_fast
+                      ON products(platform, category, price, monthly_sold,
+                                  monthly_sold_estimated, created_at, is_favorite)""")
         db.execute("CREATE INDEX IF NOT EXISTS idx_products_favorites ON products(id) WHERE is_favorite=1")
         db.execute("""CREATE INDEX IF NOT EXISTS idx_products_movers ON products(last_changed_at DESC)
                       WHERE monthly_sold_delta<>0 OR historical_sold_delta<>0 OR price_delta<>0""")
@@ -275,6 +253,7 @@ def initialize() -> None:
             for row in rows:
                 save_collection_path(db, row["id"], collection_path(row["platform"], row["title"], row["raw_json"]))
             db.execute("PRAGMA user_version = 3")
+        initialize_samples(db)
 
 
 def normalize_existing_categories() -> None:
@@ -285,7 +264,7 @@ def normalize_existing_categories() -> None:
         while True:
             rows = db.execute(
                 """SELECT id, platform, title, category, raw_json FROM products
-                   WHERE category_origin='' AND id>? ORDER BY id LIMIT 100""",
+                   WHERE platform='shopee' AND category_origin='' AND id>? ORDER BY id LIMIT 100""",
                 (last_id,),
             ).fetchall()
             if not rows:

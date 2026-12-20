@@ -3,19 +3,15 @@
 
   const reviews = globalThis.LatAmReviews;
   const SOURCE = "/__latam_collector_dom__/products";
-  const SITES = {
-    "shopee.com.br": "shopee", "www.shopee.com.br": "shopee",
-    "br.shein.com": "shein", "www.br.shein.com": "shein"
-  };
+  const SITES = { "shopee.com.br": "shopee", "www.shopee.com.br": "shopee" };
   const PRIVATE_PATH = /^\/(?:(?:buyer|my)\/)?(?:account|api|cart|chat|checkout|login|logout|messages|orders?|purchase|register|risk|seller|sign-?in|user|captcha|challenge|verify|verification)(?:\/|$)/i;
-  const LINKS = 'a[href*="/product/"],a[href*="-i."],a[href*="-p-"],a[href*="goods_id="],a[href*="product_id="]';
+  const LINKS = 'a[href*="/product/"],a[href*="-i."]';
   const CARD = '.shopee-search-item-result__item,[data-sqe="item"],[data-goods-id],[data-product-id],' +
     '[class~="product-card" i],[class~="product-item" i],[class~="goods-item" i],.S-product-item';
   const TITLE = '[data-sqe="name"],[data-goods-name],[itemprop="name"],[class*="goods-title" i],' +
     '[class*="product-title" i],[class*="product-name" i],[class*="item-title" i]';
   const OLD_PRICE = 'del,s,strike,[class*="original-price" i],[class*="old-price" i],[class*="line-through" i]';
   const PRICE = /R\$\s*(\d+(?:\s*\.\s*\d{3})*(?:\s*,\s*\d{1,2})?)/i;
-  const SALES = /(\d+(?:[.,]\d+)*\s*(?:milh[ãõ](?:o|es)|mil|mi|k)?\s*\+?)\s*vendid[oa]s?(\s*(?:\/|por)\s*m[êe]s)?/i;
 
   function text(value) {
     return String(value ?? "").replace(/\s+/g, " ").trim();
@@ -48,19 +44,18 @@
     const page = publicPage(href);
     const current = publicPage(document.location?.href);
     if (!page || current?.url.origin !== page.url.origin || current.url.pathname !== page.url.pathname) return [];
-    const route = page.platform === "shopee" ? /(?:-cat\.|^\/category\/)(\d+(?:\.\d+)*)\/?$/i : /-c-(\d+)\.html\/?$/i;
+    const route = /(?:-cat\.|^\/category\/)(\d+(?:\.\d+)*)\/?$/i;
     const scope = route.exec(page.url.pathname)?.[1];
     if (!scope) return [];
-    const selector = page.platform === "shopee" ? 'a[href*="-cat."],a[href*="/category/"]' :
-      '[aria-label*="breadcrumb" i] a, [class*="breadcrumb" i] a, [class*="bread-crumb" i] a';
+    const selector = 'a[href*="-cat."],a[href*="/category/"]';
     const root = scope.split(".")[0];
     const labels = new Map();
     for (const link of document.querySelectorAll(selector)) {
-      if (labels.size >= (page.platform === "shopee" ? 56 : 8)) break;
+      if (labels.size >= 56) break;
       const target = publicPage(link.href);
       const id = target && route.exec(target.url.pathname)?.[1];
       if (!id || target.url.origin !== page.url.origin || labels.has(id) ||
-          (page.platform === "shopee" && id.split(".")[0] !== root)) continue;
+          id.split(".")[0] !== root) continue;
       const name = text(link.innerText || link.textContent);
       if (name && name.length <= 72) labels.set(id, { url: target.url.origin + target.url.pathname, name });
     }
@@ -68,7 +63,7 @@
   }
 
   function identity(product) {
-    return product.platform === "shopee" ? product.shop_id + ":" + product.item_id : product.item_id;
+    return product.shop_id + ":" + product.item_id;
   }
 
   function firstText(root, selector) {
@@ -137,6 +132,40 @@
     return text(parts.join(" ")).slice(0, 1200);
   }
 
+  function shopeeSales(description) {
+    const counters = {};
+    const pattern = /(\d+(?:[.,]\d+)*\s*(?:milh[ãõ](?:o|es)|mil|mi|k)?\s*\+?)\s*(?:vendid[oa](?:s|\(s\))?|sold)(\s*(?:\/|por|per)\s*(?:m[êe]s|month))?(?!\w)/gi;
+    for (const match of text(description).matchAll(pattern)) {
+      const metric = match[2] ? "monthly_sold" : "historical_sold";
+      if (counters[metric + "_text"] || /(?:global|mundial|no mundo)/i.test(description)) continue;
+      const count = match[1].trim();
+      counters[metric + "_text"] = count + (match[2] ? " Vendidos/mês" : " Vendidos");
+      if (/^\d+(?:[.,]\d{3})*$/.test(count)) counters[metric] = Number(count.replace(/[.,]/g, ""));
+    }
+    return counters;
+  }
+
+  function detailSales(document) {
+    // Search the visible heading block only. A recommendation, shop or review
+    // may have its own counter and must never be assigned to the main item.
+    const heading = [...document.querySelectorAll("h1")].find(reviews.visible);
+    if (!heading) return {};
+    const result = {};
+    let group = heading.parentElement;
+    for (let i = 0; group && i < 6; i++, group = group.parentElement) {
+      if (group.matches("body,main,section") || group.querySelector(LINKS) ||
+          group.querySelector('[data-sqe="item"],[data-testid*="recommend"],[class*="shop-brief"]')) break;
+      const value = text(group.innerText).replace(text(heading.innerText), "");
+      if (value.length > 650) break;
+      const found = shopeeSales(value);
+      if (Object.keys(found).length) {
+        Object.assign(result, found);
+        break;
+      }
+    }
+    return result;
+  }
+
   function cardFields(anchor, card, page) {
     const image = anchor.querySelector("img") || card.querySelector("img");
     const productName = firstText(card, TITLE);
@@ -146,11 +175,9 @@
     const price = amount(description);
     const photo = imageUrl(page.url, image?.getAttribute("data-src"), image?.getAttribute("data-original"), image?.currentSrc, image?.src);
     if (!title || (!productName && price === undefined && !photo)) return null;
-    const sold = SALES.exec(description);
     return {
       title, price, photo,
-      sold: sold?.[1]?.trim(),
-      monthly: Boolean(sold?.[2]),
+      counters: shopeeSales(description),
       rating: /(?:★\s*([0-5](?:[.,]\d{1,2})?)|([0-5](?:[.,]\d{1,2}))\s*(?:\/\s*5|★|estrel))/i.exec(description)?.slice(1).find(Boolean),
       shop: firstText(card, '[class*="store-name" i],[class*="brand-name" i],[class*="mall-name" i]')
     };
@@ -190,39 +217,19 @@
     const image = [data?.image].flat()[0];
     return {
       title, price: visiblePrice ?? structuredPrice, photo: imageUrl(page.url, image?.url || image, meta("og:image")),
+      counters: detailSales(document),
       rating: data?.aggregateRating?.ratingValue,
       reviews: data?.aggregateRating?.reviewCount ?? data?.aggregateRating?.ratingCount
     };
   }
 
   function record(product, fields) {
-    const url = new URL(product.url);
-    const idParam = url.searchParams.has("goods_id") ? "goods_id" : "product_id";
-    const goodsId = url.searchParams.get(idParam);
-    url.hash = "";
-    url.search = "";
-    if (product.platform === "shein" && goodsId === product.item_id && !/-p-\d+/i.test(url.pathname)) {
-      url.searchParams.set(idParam, goodsId);
-    }
     const title = fields.title.slice(0, 500);
     const rating = Number(String(fields.rating ?? "").replace(",", "."));
     const reviews = Number(fields.reviews);
-    const metric = fields.monthly ? "monthly_sold" : "historical_sold";
-    const sold = fields.sold ? fields.sold + " Vendidos" : undefined;
-    if (product.platform === "shein") {
-      return {
-        goods_id: product.item_id, goods_name: title, product_url: url.href, goods_img: fields.photo,
-        sale_price: fields.price, [fields.monthly ? "monthly_sold_text" : "sold_num_text"]: sold,
-        mall_name: fields.shop,
-        comment_rank_average: rating > 0 && rating <= 5 ? rating : undefined,
-        comment_num: Number.isInteger(reviews) && reviews >= 0 ? reviews : undefined
-      };
-    }
-    const exactSold = fields.sold && /^\d+(?:\.\d{3})*$/.test(fields.sold)
-      ? Number(fields.sold.replace(/\./g, "")) : undefined;
     return {
       shopid: product.shop_id, itemid: product.item_id, name: title, price_brl: fields.price, image_url: fields.photo,
-      [metric]: exactSold, [metric + "_text"]: sold, shop_name: fields.shop,
+      ...fields.counters, shop_name: fields.shop,
       item_rating: rating > 0 && rating <= 5 ? {
         rating_star: rating, rating_count: Number.isInteger(reviews) && reviews >= 0 ? [reviews] : []
       } : undefined
@@ -249,11 +256,8 @@
   }
 
   function payload(platform, products) {
-    if (platform === "shein") {
-      return { latam_collector: { platform, kind: "products", source: "page_dom", version: 1 }, data: { products } };
-    }
     return { items: products };
   }
 
-  globalThis.LatAmProductCards = { SOURCE, publicPage, sourcePage, categoryContext, scan, payload };
+  globalThis.LatAmProductCards = { SOURCE, publicPage, sourcePage, categoryContext, scan, payload, shopeeSales };
 })();

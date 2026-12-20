@@ -10,8 +10,7 @@ from .categories import LABEL_TO_CATEGORY, SHOPEE_CATEGORY_IDS, label_key
 from .discovery import public_storefront_page
 
 SHOPEE_CATEGORY = re.compile(r"/(?:(?P<slug>[^/]+)-cat\.|category/)(?P<ids>\d+(?:\.\d+){0,7})$", re.I)
-SHEIN_CATEGORY = re.compile(r"/(?P<slug>[^/]+)-c-(?P<ids>\d+)\.html$", re.I)
-NAVIGATION = {"inicio", "home", "pagina inicial", "shopee", "shein", "shein brasil",
+NAVIGATION = {"inicio", "home", "pagina inicial", "shopee",
               "new in", "mais recente", "todos", "todas as categorias", "all categories"}
 PATH_FIELDS = ("category_path", "categoryPath", "breadcrumbs", "categories",
                "category_name", "categoryName", "cat_name", "catName", "category_names", "categoryNames",
@@ -81,10 +80,10 @@ def category_metadata(platform: str, raw_json: str | None, title: str) -> tuple[
 
 
 def category_page(platform: str, url: str) -> tuple[str, str] | None:
-    if platform not in {"shopee", "shein"} or not public_storefront_page(url, platform):
+    if platform != "shopee" or not public_storefront_page(url, platform):
         return None
     path = urlparse(url).path.rstrip("/")
-    match = (SHOPEE_CATEGORY if platform == "shopee" else SHEIN_CATEGORY).fullmatch(path)
+    match = SHOPEE_CATEGORY.fullmatch(path)
     if not match or len(match["ids"]) > 100:
         return None
     return match["ids"], clean_label(unquote(match["slug"] or "").replace("-", " "))

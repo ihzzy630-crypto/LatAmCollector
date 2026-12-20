@@ -3,8 +3,7 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
 require("../chrome_extension/queue_core.js");
-require("../chrome_extension/queue_keywords.js");
-const { HOME, listingEntry, keywordEntry, discoveryEntries, categoryLinks, listingReceipt, listingPagination, runQueue, QueuePause } = globalThis.LatAmQueue;
+const { HOME, listingEntry, keywordEntry, discoveryEntries, listingReceipt, listingPagination, runQueue, QueuePause } = globalThis.LatAmQueue;
 
 const rootUrl = HOME + "Casa-e-Construção-cat.11059983";
 const childUrl = HOME + "Decoração-cat.11059983.11059984";
@@ -24,17 +23,6 @@ test("Public category links and Portuguese searches deduplicate paging and track
     assert.equal(listingEntry(invalid), null);
   }
   assert.equal(new URL(listingEntry(HOME + "/example.com/a-cat.1").url).hostname, "shopee.com.br");
-  const words = globalThis.LatAmShopeeKeywords.flatMap(([, entries]) => entries.map(keywordEntry));
-  assert.equal(words.length, 160);
-  assert.equal(new Set(words.map(({ key }) => key)).size, words.length);
-});
-
-test("Category discovery accepts only public category links in the open page", () => {
-  const links = [childUrl, childUrl + "?page=2", "https://example.com/Outra-cat.123"].map((url) => ({
-    innerText: "Decoração", getAttribute: () => url
-  }));
-  const discovered = categoryLinks({ querySelectorAll: () => links }, rootUrl);
-  assert.deepEqual(discovered.map(({ scope }) => scope), ["category:11059983.11059984", "category:11059983"]);
 });
 
 test("Discovery keeps the original and newest listings distinct and preserves price filters", () => {
@@ -116,7 +104,7 @@ test("A current-list task follows all available pages past the multi-list defaul
   assert.equal(state.entries[0].message, "已到可用分页末尾");
 });
 
-test("The queue expands discovered children, stops repeated pages and reports only confirmed saves", async () => {
+test("The queue visits only opened lists, stops repeated pages and reports confirmed saves", async () => {
   const state = makeState(listingEntry(rootUrl), keywordEntry("caneta"));
   const order = [];
   const receipts = [makeReceipt("1", "a"), makeReceipt("2", "a"), makeReceipt("3"), makeReceipt("4")];
@@ -125,14 +113,11 @@ test("The queue expands discovered children, stops repeated pages and reports on
     save: async () => {},
     arrive: async (entry) => { order.push(entry.scope); },
     read: async () => receipts.shift(),
-    next: async (entry) => { clicks += 1; return entry.scope === "category:11059983"; },
-    addChildren: async (entry) => {
-      if (entry.scope === "category:11059983") state.entries.push(makeEntry(listingEntry(childUrl)));
-    }
+    next: async (entry) => { clicks += 1; return entry.scope === "category:11059983"; }
   }, new AbortController().signal);
-  assert.deepEqual(order, ["category:11059983", "search:caneta", "category:11059983.11059984"]);
-  assert.equal(clicks, 3);
-  assert.deepEqual(state.entries.map(({ saved, added }) => [saved, added]), [[8, 3], [8, 3], [8, 3]]);
+  assert.deepEqual(order, ["category:11059983", "search:caneta"]);
+  assert.equal(clicks, 2);
+  assert.deepEqual(state.entries.map(({ saved, added }) => [saved, added]), [[8, 3], [8, 3]]);
   assert.equal(state.status, "done");
 });
 
@@ -190,8 +175,7 @@ test("Each category finishes popular, latest and sales before advancing", async 
     save: async () => {},
     arrive: async entry => order.push(entry.key),
     read: async () => makeReceipt("same", "same-products"),
-    next: async () => false,
-    addChildren: async () => {}
+    next: async () => false
   }, new AbortController().signal);
   assert.deepEqual(order.slice(0, 3), [dresses.key, dresses.scope + "?sortBy=ctime&minPrice=32",
     dresses.scope + "?sortBy=sales&minPrice=32"]);
@@ -229,7 +213,7 @@ test("A loading Top Sales tab accepts only its fresh saved receipt and respects 
     sleep: async () => {}, save: async () => {},
     messageTab: async () => ({ status, key: entry.key, receipt: replies.shift() })
   };
-  vm.runInNewContext(code.slice(code.indexOf("function runIO("), code.indexOf("for (const [index, [group, words]]")), context);
+  vm.runInNewContext(code.slice(code.indexOf("function runIO("), code.indexOf('el("page-limit").onchange')), context);
   const io = context.runIO(new AbortController().signal);
   await io.arrive(entry, true, false);
   assert.equal(await io.read(entry, "old"), receipt);
@@ -263,7 +247,7 @@ test("Stopping a verification hold releases the entry without discarding progres
   assert.deepEqual(state.entries[1].pages, ["recorded"]);
 });
 
-for (const phase of ["arrive", "read", "next", "addChildren"]) {
+for (const phase of ["arrive", "read", "next"]) {
   test("Stop interrupts pending " + phase + " and ignores late replies", { timeout: 1500 }, async () => {
     const state = makeState(listingEntry(rootUrl), listingEntry(childUrl));
     const controller = new AbortController();
@@ -271,7 +255,7 @@ for (const phase of ["arrive", "read", "next", "addChildren"]) {
     const snapshots = [];
     const io = {
       arrive: async () => {}, read: async () => makeReceipt("first"), next: async () => false,
-      addChildren: async () => {}, save: async () => snapshots.push(state.status),
+      save: async () => snapshots.push(state.status),
       [phase]: () => new Promise(resolve => {
         release = resolve;
         queueMicrotask(() => controller.abort("stop"));

@@ -29,6 +29,7 @@ class ReviewScopeTests(unittest.TestCase):
                  ("other-shop", "shopee", "42", "12", 4, "Outra loja", "2026-01-01", 0),
                  ("other-platform", "shein", "42", "11", 4, "Outra plataforma", "2026-01-01", 0)],
             )
+            db.execute("UPDATE products SET is_favorite=1 WHERE id=1")
         self.client = self.enterContext(TestClient(app))
 
     def test_product_link_limits_reviews_and_charts_to_the_same_platform_and_shop(self):
@@ -43,14 +44,14 @@ class ReviewScopeTests(unittest.TestCase):
         self.assertEqual((stats["total"], stats["with_media"], stats["stars"]["5"]), (3, 1, 1))
         self.assertEqual(stats["sentiments"]["负向"], 1)
 
-    def test_product_picker_counts_reviews_per_platform_and_shop_and_supports_search(self):
+    def test_product_picker_only_lists_favorites_and_supports_search(self):
         with database.connect() as db:
             db.execute("UPDATE products SET image_url=?, shop_name=? WHERE id=1", ("https://example.com/pen.jpg", "Papelaria"))
             db.execute("INSERT INTO products(id, platform, item_id, shop_id, title) VALUES(4, 'shein', '99', '11', 'Sem comentarios')")
         listing = self.client.get("/api/review-products").json()
-        self.assertEqual(listing["total"], 4)
+        self.assertEqual(listing["total"], 1)
         self.assertEqual(listing["items"][0]["id"], 1)
-        self.assertEqual({p["id"]: p["local_review_count"] for p in listing["items"]}, {1: 3, 2: 1, 3: 1, 4: 0})
+        self.assertEqual({p["id"]: p["local_review_count"] for p in listing["items"]}, {1: 3})
         for query in ("Caneta", "Papelaria"):
             with self.subTest(query=query):
                 result = self.client.get("/api/review-products", params={"q": query}).json()
@@ -69,16 +70,17 @@ class ReviewScopeTests(unittest.TestCase):
                 "INSERT INTO reviews(review_id,platform,shop_id,item_id) VALUES(?, 'shopee','test',?)",
                 [(str(n), str(n)) for n in range(4, 35)],
             )
+            db.execute("UPDATE products SET is_favorite=1 WHERE id BETWEEN 4 AND 73")
         pages = [self.client.get("/api/review-products", params={"page": p}).json() for p in (1, 2, 3)]
         items = [item for page in pages for item in page["items"]]
-        self.assertEqual([item["id"] for item in items], [1, *range(34, 1, -1), *range(73, 34, -1)])
-        self.assertEqual([item["local_review_count"] for item in items], [3] + [1] * 33 + [0] * 39)
-        self.assertTrue(all(page["total"] == 73 and page["pages"] == 3 for page in pages))
+        self.assertEqual([item["id"] for item in items], [1, *range(34, 3, -1), *range(73, 34, -1)])
+        self.assertEqual([item["local_review_count"] for item in items], [3] + [1] * 31 + [0] * 39)
+        self.assertTrue(all(page["total"] == 71 and page["pages"] == 3 for page in pages))
 
     def test_review_total_includes_undated_and_older_reviews(self):
         stats = self.client.get("/api/stats").json()
-        self.assertEqual(stats["reviews"], 3)
-        self.assertEqual(stats["review_total"], 5)
+        self.assertEqual(stats["reviews"], 1)
+        self.assertEqual(stats["review_total"], 3)
 
     def test_charts_and_list_apply_the_same_filters_and_legacy_year_defaults(self):
         params = {"product_id": 1, "sentiment": "positive", "topic": "质量做工", "has_media": "1"}
@@ -98,7 +100,7 @@ class ReviewScopeTests(unittest.TestCase):
                 [(str(index), f"Product {index}", 10 + index, index % 11 * 70, index * 60,
                   3 + index % 3, "2026-01-01") for index in range(100)],
             )
-            expected = [enrich_product(dict(row)) for row in db.execute("SELECT * FROM products")]
+            expected = [enrich_product(dict(row)) for row in db.execute("SELECT * FROM products WHERE platform='shopee'")]
         for direction in ("asc", "desc"):
             ordered = sorted(expected, key=lambda item: (item["opportunity_score"], item["monthly_sold"], item["id"]), reverse=direction == "desc")
             params = {"compact": True, "include_collection_paths": False, "sort_by": "opportunity", "sort_dir": direction, "page_size": 30}

@@ -4,6 +4,8 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 from itertools import groupby
 
+from .sales_history import VISIBLE_SAMPLE
+
 
 def attach_product_trends(db: sqlite3.Connection, items: list[dict]) -> None:
     if not items:
@@ -13,17 +15,15 @@ def attach_product_trends(db: sqlite3.Connection, items: list[dict]) -> None:
     cutoff = (datetime.now(timezone.utc) - timedelta(days=30)).date().isoformat()
     sales = db.execute(
         f"""WITH observations AS (
-                SELECT product_id, estimated, first_sold AS value, first_at AS stamp
-                    FROM product_sales_observations WHERE observed_day>=? AND product_id IN ({placeholders})
-                UNION ALL
-                SELECT product_id, estimated, last_sold, last_at FROM product_sales_observations
-                    WHERE observed_day>=? AND product_id IN ({placeholders}) AND last_at>first_at
+                SELECT product_id, estimated, sold AS value, observed_at AS stamp
+                    FROM product_sales_samples s WHERE metric='historical' AND product_id IN ({placeholders})
+                    AND observed_at>=? AND {VISIBLE_SAMPLE}
             ), recent AS (
                 SELECT *, ROW_NUMBER() OVER(PARTITION BY product_id, estimated ORDER BY stamp DESC) AS recency
                     FROM observations
             )
             SELECT * FROM recent WHERE recency<=14 ORDER BY product_id, estimated, stamp""",
-        [cutoff, *remaining, cutoff, *remaining],
+        [*remaining, cutoff],
     )
     for (product_id, estimated), series in groupby(sales, key=lambda row: (row["product_id"], row["estimated"])):
         points = [[row["stamp"], row["value"]] for row in series]

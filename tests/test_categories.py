@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -14,25 +13,9 @@ from app.main import app
 
 
 class ClassificationTests(unittest.TestCase):
-    def test_shein_titles_placeholders_and_breadcrumbs(self):
-        candidates = (
-            ("Gancho de Parede para Chaves e Bolsas", "[goods_name] | SHEIN Brasil", "家居百货"),
-            ("Caixa Bento, utensílio e presente de Natal", "Início > New In", "厨房餐饮"),
-            ("Luz de Projeção de Natal LED", "Início > Casa e cozinha", "节庆装饰"),
-            ("Capas de Almofada Decorativas de Natal", "Capas de Almofada Decorativas de Natal", "节庆装饰"),
-            ("Tapete de Banho Oval, ideal para cozinha", "Início > Casa e cozinha", "家居百货"),
-            ("Kit 24 Canetas Marcadoras", "Início > Papelaria > Escrita e Correção", "文具办公"),
-            ("Produto Variado", "[goods_name] | SHEIN Brasil", "未分类"),
-        )
-        for title, label, expected in candidates:
-            with self.subTest(title=title):
-                actual, _ = classify_product("shein", title, {"category_name": label})
-                self.assertEqual(actual, expected)
-
     def test_shopee_source_category_overrides_a_generic_title(self):
         raw = {"item_data": {"global_cat": {"catid": [100636, 100715, 101191]}}}
         self.assertEqual(classify_product("shopee", "Kit azul em caixa", raw), ("五金工具", "platform"))
-        self.assertEqual(classify_product("shein", "Kit azul em caixa", raw), ("未分类", "unknown"))
 
 
 class CategoryApiTests(unittest.TestCase):
@@ -63,14 +46,14 @@ class CategoryApiTests(unittest.TestCase):
         params = {"include_collection_paths": False, "facets_only": True, "min_price": 32}
         full = self.client.get("/api/products", params=params).json()
         self.assertIn("listing_months", full)
-        self.assertEqual(sum(row["count"] for row in full["listing_months"]), 3)
+        self.assertEqual(sum(row["count"] for row in full["listing_months"]), 1)
         light = self.client.get("/api/products", params={**params, "include_listing_months": False}).json()
         self.assertEqual(light, {k: v for k, v in full.items() if k != "listing_months"})
 
     def test_location_only_options_keep_platform_scope(self):
         with database.connect() as db:
             db.execute("UPDATE products SET shop_location=CASE platform WHEN 'shein' THEN 'SP' ELSE 'RJ' END")
-        for platform, expected in [("", ["RJ", "SP"]), ("shein", ["SP"]), ("shopee", ["RJ"])]:
+        for platform, expected in [("", ["RJ"]), ("shein", ["RJ"]), ("shopee", ["RJ"])]:
             params = {"platform": platform, "locations_only": True}
             result = self.client.get("/api/product-options", params=params)
             self.assertEqual(result.json(), {"locations": expected})
@@ -83,7 +66,7 @@ class CategoryApiTests(unittest.TestCase):
         light = self.client.get("/api/analytics?compact=true").json()
         for key in ["categories", "sales_quality"]:
             self.assertEqual(full[key], light[key])
-        self.assertEqual(len(light["movers"]), 2)
+        self.assertEqual(len(light["movers"]), 1)
         for detail, card in zip(full["movers"], light["movers"]):
             self.assertIn("raw_json", detail)
             self.assertNotIn("raw_json", card)
@@ -92,17 +75,12 @@ class CategoryApiTests(unittest.TestCase):
             self.assertIn("monthly_sold_delta", card)
 
     def test_backfill_preserves_saved_product_fields_and_aligns_facets(self):
-        response = self.client.get(
-            "/api/products",
-            params={"platform": "shein", "min_price": "40", "category": "厨房餐饮"},
-        ).json()
-        self.assertEqual(response["total"], 1)
-        self.assertEqual(response["category_counts"], {"厨房餐饮": 1, "节庆装饰": 1})
-        item = response["items"][0]
-        self.assertEqual(item["category"], "厨房餐饮")
-        self.assertEqual(item["category_origin"], "title")
-        self.assertEqual((item["is_favorite"], item["note"], item["capture_count"]), (1, "候选", 7))
-        self.assertTrue(item["image_url"].endswith("test.jpg"))
+        response = self.client.get("/api/products", params={"min_price": 40}).json()
+        self.assertEqual(response["total"], 0)
+        with database.connect() as db:
+            legacy = db.execute("SELECT is_favorite,note,capture_count,image_url FROM products WHERE id=1").fetchone()
+        self.assertEqual(tuple(legacy[:3]), (1, "候选", 7))
+        self.assertTrue(legacy["image_url"].endswith("test.jpg"))
         options = self.client.get("/api/product-options?platform=shopee").json()
         self.assertEqual(options["category_counts"], {"文具办公": 2})
         self.assertTrue(all(label in CATEGORIES for label in options["categories"]))
@@ -110,47 +88,22 @@ class CategoryApiTests(unittest.TestCase):
         self.assertEqual(priced["category_counts"], {"文具办公": 1})
 
     def test_manual_category_survives_capture_and_can_return_to_auto(self):
-        url = "/api/products/1"
+        url = "/api/products/3"
         self.assertEqual(self.client.patch(url, json={"category": "自定义长标题"}).status_code, 400)
         self.assertEqual(self.client.patch(url, json={"category": "收纳清洁"}).status_code, 200)
         payload = {
-            "latam_collector": {"platform": "shein"},
-            "data": {"products": [{"goods_id": 111, "goods_name": "Caixa Bento", "category_name": "Cozinha e jantar"}]},
+            "latam_collector": {"platform": "shopee"},
+            "items": [{"itemid": 333, "shopid": 444, "name": "Kit 60 Canetas Marcadoras", "price_brl": 39}],
         }
         self.assertEqual(self.client.post("/api/import/json", json=payload).status_code, 200)
         database.normalize_existing_categories()
         selected = self.client.get("/api/products?category=收纳清洁").json()["items"][0]
         self.assertEqual(selected["category_origin"], "manual")
         self.assertEqual(self.client.patch(url, json={"category": None}).status_code, 200)
-        restored = self.client.get("/api/products?category=厨房餐饮").json()["items"][0]
-        self.assertEqual(restored["category_origin"], "platform")
+        restored = self.client.get("/api/products?category=文具办公").json()["items"][0]
+        self.assertEqual(restored["category_origin"], "title")
         self.assertEqual(restored["id"], selected["id"])
-        self.assertEqual(restored["note"], "候选")
-        self.assertIn("厨房餐饮", self.client.get("/api/export/products.csv").text)
-
-    def test_upgrade_extracts_real_historical_breadcrumb_without_using_product_title(self):
-        with database.connect() as db:
-            db.execute("DROP TABLE product_collection_paths")
-            db.execute("PRAGMA user_version=0")
-            db.execute("UPDATE products SET raw_json=? WHERE id=1", (
-                json.dumps({"breadcrumbs": "Início > Casa e cozinha > Utensílios de cozinha > Potes"}),
-            ))
-            db.execute("UPDATE products SET raw_json=? WHERE id=2", (
-                json.dumps({"category_name": "Cortina de porta de Natal"}),
-            ))
-        database.initialize()
-        database.initialize()
-        data = self.client.get("/api/products?platform=shein").json()
-        parent, = data["collection_paths"]
-        self.assertEqual(parent["label"], "Casa e cozinha")
-        child, = parent["children"]
-        self.assertEqual((child["label"], child["count"]), ("Utensílios de cozinha › Potes", 1))
-        matching = self.client.get("/api/products", params={
-            "collection_parent": parent["key"], "collection_child": child["key"],
-        }).json()
-        [item] = matching["items"]
-        self.assertEqual(item["collection_path"], [parent["label"], child["label"]])
-        self.assertEqual((item["id"], item["is_favorite"], item["note"]), (1, 1, "候选"))
+        self.assertIn("文具办公", self.client.get("/api/export/products.csv").text)
 
     def test_collection_siblings_are_distinct_and_share_one_product(self):
         base = "https://shopee.com.br/"
@@ -182,22 +135,6 @@ class CategoryApiTests(unittest.TestCase):
         [product] = data["items"]
         self.assertEqual(product["collection_path"], ["Papelaria", "Canetas"])
         self.assertEqual(product["capture_count"], 1)
-
-    def test_shein_captured_subcategory_uses_matching_platform_breadcrumb(self):
-        base = "https://br.shein.com/"
-        payload = {
-            "source_url": base + "api/productlist/info/get",
-            "page_url": base + "Cardigas-c-2219.html",
-            "category_context": [
-                {"url": "https://example.com/Other-c-32.html", "name": "Other"},
-                {"url": base + "Roupas-Femininas-c-2030.html", "name": "Roupas Femininas"},
-                {"url": base + "Cardigas-c-2219.html", "name": "Cardigãs"},
-            ],
-            "payload": {"data": {"products": [{"goods_id": "9911", "goods_name": "Cardigã vermelho", "sale_price": 44}]}},
-        }
-        self.assertEqual(self.client.post("/api/capture", json=payload).status_code, 200)
-        items = self.client.get("/api/products?collection_parent=shein:2030&collection_child=2219").json()["items"]
-        self.assertEqual([item["collection_path"] for item in items], [["Roupas Femininas", "Cardigãs"]])
 
     def test_id_only_inventory_is_hidden_until_named_and_reuses_names_across_filters(self):
         with database.connect() as db:

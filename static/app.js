@@ -3,7 +3,7 @@
 const byId = id => document.getElementById(id);
 const quantity = new Intl.NumberFormat("zh-CN");
 const number = value => quantity.format(Number(value || 0));
-const platformName = value => value?.startsWith("amazon_bsr:") ? byId("platform").selectedOptions[0]?.textContent : ({ amazon_br: "Amazon 巴西", shopee: "Shopee", shein: "SHEIN", mercadolivre: "Mercado Livre" })[value] || value;
+const platformName = () => "Shopee";
 const money = value => Number(value) > 0 ? "R$ " + Number(value).toFixed(2) : "—";
 const shortDate = value => value ? String(value).slice(0, 10) : "—";
 const dateTime = new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "short", hourCycle: "h23" });
@@ -13,8 +13,7 @@ const priceDateTime = new Intl.DateTimeFormat("zh-CN", {
 const escapeCharacters = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 const escapeHtml = value => String(value ?? "").replace(/[&<>"']/g, char => escapeCharacters[char]);
 const titles = {
-  profit: "利润核算", batch: "批量采集", dashboard: "经营概览", products: "选品雷达", reviews: "评论洞察", tasks: "任务中心",
-  sources: "采集助手", import: "数据导入", exports: "导出中心", logs: "运行日志"
+  profit: "利润核算", batch: "批量采集", dashboard: "经营概览", products: "选品雷达", reviews: "评论洞察", data: "数据管理"
 };
 const categorySource = { platform: "平台品类", title: "按商品标题分类", legacy: "历史品类", manual: "手动分类", unknown: "待整理" };
 const listingSources = { category: "分类采集", search: "关键词搜索", newest: "最新上架排序", browse: "浏览识别" };
@@ -37,7 +36,6 @@ const reviews = { page: 1, pages: 1, scope: "", request: 0, keyword: null };
 let currentPage = "dashboard";
 let reviewTools;
 let locationsRequest;
-let lastCapture = null;
 let editingProduct = null;
 let priceHistoryRequest = 0;
 let productDetailsRequest = 0;
@@ -132,7 +130,7 @@ document.addEventListener("error", event => {
 }, true);
 
 function platformTag(platform) {
-  const modifier = platform === "shopee" || platform === "shein" ? platform : "";
+  const modifier = "shopee";
   return `<span class="platform-tag ${modifier}">${escapeHtml(platformName(platform) || "未知平台")}</span>`;
 }
 
@@ -159,13 +157,6 @@ function priceChange(value) {
   return `<span class="price-movement ${amount > 0 ? "price-up" : "price-down"}">${amount > 0 ? "涨" : "降"} ${money(Math.abs(amount))}</span>`;
 }
 
-function updateSubtitle() {
-  const element = byId("page-subtitle");
-  const subtitle = currentPage === "dashboard" && lastCapture ? `最近采集 · ${localTimestamp(lastCapture)}` : "";
-  element.textContent = subtitle || "";
-  element.hidden = !subtitle;
-}
-
 async function loadService() {
   const status = byId("service-status");
   try {
@@ -173,8 +164,6 @@ async function loadService() {
     status.textContent = "本地服务运行中";
     status.dataset.state = "ready";
     byId("app-version").textContent = "v"+system.version;
-    byId("helper-dir").textContent = system.extension_dir || "";
-    if (currentPage === "sources") checkHelper();
   } catch {
     status.textContent = "本地服务未连接";
     status.dataset.state = "offline";
@@ -184,11 +173,9 @@ async function loadService() {
 async function loadStats() {
   try {
     const stats = await api("/api/stats");
-    for (const key of ["products", "qualified", "reviews", "favorites", "captures", "tasks"]) {
+    for (const key of ["products", "qualified", "reviews", "favorites"]) {
       byId("stat-" + key).textContent = number(stats[key]);
     }
-    lastCapture = stats.last_capture;
-    updateSubtitle();
   } catch (error) { toast(error.message); }
 }
 
@@ -258,29 +245,6 @@ function fillCategorySelect(select, selected, counts) {
 
 function updateSalesLabel() {
   byId("min-sales-label").textContent = byId("sales-metric").value === "historical" ? "最低累计销量" : "最低月销";
-}
-
-function applyPlatformPreset() {
-  const platform = byId("platform").value;
-  byId("category").value = "";
-  const ranked = platform.startsWith("amazon_bsr:");
-  byId("bsr-order").hidden = !ranked;
-  if (!ranked && byId("sort-by").value === "bsr") byId("sort-by").value = "monthly_sold";
-  if (platform === "amazon_br" || ranked) {
-    byId("min-sales").value = "0";
-    byId("min-price").value = "0";
-    byId("sales-metric").value = "monthly";
-    byId("sort-by").value = ranked ? "bsr" : "first_seen";
-  } else if (platform === "shein" || platform === "shopee") {
-    const metric = platform === "shein" ? "historical" : "monthly";
-    byId("sales-metric").value = metric;
-    if (!products.discovery) {
-      byId("sort-by").value = metric + "_sold";
-      byId("min-sales").value = platform === "shein" ? "0" : "1000";
-    }
-  }
-  updateSalesLabel();
-  loadProducts();
 }
 
 function readField(id) {
@@ -448,11 +412,8 @@ function salesMarkup(product, key, showText = false) {
   const text = product[key + "_sold_text"];
   const quality = product[key + "_sold_quality"];
   if (quality === "未知" || (!value && !text)) {
-    const label = key === "monthly" && product.platform === "shein" ? "未公开" : "暂无数据";
+    const label = "暂无数据";
     return `<span class="sale-number muted small">${label}</span>`;
-  }
-  if (product.platform === "amazon_br" && key === "monthly" && value) {
-    return '<strong title="过去一个月购买人数估算档位">' + number(value) + '+</strong>';
   }
   const badge = quality === "估算" ? '<span class="pill warn">估算</span>' : "";
   const detail = showText && text ? `<span class="sale-detail">${escapeHtml(text)}</span>` : "";
@@ -483,23 +444,15 @@ function productEditButtons(product) {
     <button type="button" class="text-button" data-product="${product.id}" data-product-action="note">备注</button>`;
 }
 
-function rankBadge(product, all = false) {
-  return (product.bsr || []).slice(0, all ? undefined : 1).map(row => {
-    const label = escapeHtml(row.label);
-    const date = escapeHtml(localTimestamp(row.observed_at, priceDateTime));
-    return `<div class="bsr-rank" title="${label} · 最近记录 ${date}"><b>BSR #${Number(row.position)}</b> ${label}${all ? " · " + date : ""}</div>`;
-  }).join("");
-}
-
 function salesButton(product) {
-  return product.platform === "shopee" ? `<button type="button" class="text-button sales-link" data-product="${product.id}" data-product-action="sales">销量历史</button>` : "";
+  return `<button type="button" class="text-button sales-link" data-product="${product.id}" data-product-action="sales">销量历史</button>`;
 }
 
 function productPrice(product) {
   const changed = product.price_delta ? `<span class="cell-detail">${priceChange(product.price_delta)}</span>` : "";
   return `<div class="product-price">
     <span class="price">${money(product.price)}</span>${changed}
-    <button type="button" class="text-button price-record-button" data-product="${product.id}" data-product-action="price">${product.platform === "amazon_br" ? "月购与价格" : "价格记录"}</button>
+    <button type="button" class="text-button price-record-button" data-product="${product.id}" data-product-action="price">价格记录</button>
   </div>`;
 }
 
@@ -594,27 +547,24 @@ function drawProductTrend(canvas, trend) {
 }
 
 function productCard(product, index) {
-  const shop = escapeHtml(product.platform === "amazon_br" ? "ASIN " + product.item_id : product.shop_name || "店铺未知");
+  const shop = escapeHtml(product.shop_name || "店铺未知");
   const date = product.listed_at_brazil;
   const dateText = date ? `<time datetime="${escapeHtml(date)}" title="${escapeHtml(listingLabel(product))} · 巴西利亚时间">${escapeHtml(shortDate(date))} 上架</time>` : "";
   return `<article class="panel product-card">
     ${productImage(product, "", webUrl(product.product_url), index < 4)}
     <div class="card-content">
       ${productTitle(product, true)}
-      <div class="card-meta">${platformTag(product.platform)}<span class="shop-line" title="${shop}">${shop}</span></div>
-      ${rankBadge(product)}
+      <div class="card-meta">${productCategory(product)}<span class="shop-line" title="${shop}">${shop}</span></div>
       <div class="card-price-line"><strong class="price">${money(product.price)}</strong>${platformRating(product)}</div>
       <div class="card-sales">
-        <div>${product.platform === "amazon_br" ? "月购约" : "月销"} ${salesMarkup(product, "monthly")}</div>
-        ${product.platform === "amazon_br"
-          ? `<button type="button" class="text-button" data-product="${product.id}" data-product-action="price">月购历史</button>`
-          : `<div>累计 ${salesMarkup(product, "historical")}</div>`}
+        <div>月销 ${salesMarkup(product, "monthly")}</div>
+        <div>累计 ${salesMarkup(product, "historical")}</div>
       </div>
       ${salesButton(product)}
       ${dateText ? `<div class="card-date muted">${dateText}</div>` : ""}
       ${products.discovery === "growth" ? `<div class="card-growth">近 7 天 ${growthEvidence(product)}</div>` : ""}
       <div class="product-main-actions">
-        <a class="text-link" href="${escapeHtml(productReviewLink(product.id))}" data-route>查看评论</a>
+        ${product.is_favorite ? `<a class="text-link" href="${escapeHtml(productReviewLink(product.id))}" data-route>查看评论</a>` : '<span class="muted small">收藏后查看评论</span>'}
         <button type="button" class="text-button" data-product="${product.id}" data-product-action="details">详情</button>
         <button type="button" class="text-button" data-product="${product.id}" data-product-action="profit">核算</button>
         ${favoriteButton(product)}
@@ -633,9 +583,9 @@ async function showProductQuickDetails(product) {
     <div class="card-meta">${platformTag(product.platform)}${collectionBadge(product)}${productCategory(product)}</div>
     <p class="muted small">${escapeHtml([product.shop_name, product.shop_location].filter(Boolean).join(" · "))}</p>
     ${productPrice(product)}
-    ${rankBadge(product,true)}${salesButton(product)}
+    ${salesButton(product)}
     <dl class="card-facts">
-      <div><dt>${product.platform === "amazon_br" ? "ASIN" : "商品 ID"}</dt><dd>${escapeHtml(product.item_id)}</dd></div>
+      <div><dt>商品 ID</dt><dd>${escapeHtml(product.item_id)}</dd></div>
       <div><dt>上架时间</dt><dd>${escapeHtml(listingLabel(product))}</dd></div>
       <div><dt>估算累计销额</dt><dd>${estimatedTurnover(product, "historical")}</dd></div>
       <div><dt>估算月销额</dt><dd>${estimatedTurnover(product, "monthly")}</dd></div>
@@ -656,7 +606,7 @@ async function showProductQuickDetails(product) {
 }
 
 function productRow(product, metric) {
-  const shop = escapeHtml(product.platform === "amazon_br" ? "ASIN " + product.item_id : product.shop_name || "店铺未知");
+  const shop = escapeHtml(product.shop_name || "店铺未知");
   return `<tr>
     <td><div class="table-product">${productImage(product, "thumb")}
       <div>
@@ -666,14 +616,15 @@ function productRow(product, metric) {
         ${product.note ? `<span class="cell-detail product-row-note" title="${escapeHtml(product.note)}">备注 · ${escapeHtml(product.note)}</span>` : ""}
       </div>
     </div></td>
-    <td>${productCategory(product)}${rankBadge(product)}
-      <span class="cell-detail" title="巴西利亚时间">${escapeHtml(listingLabel(product))}</span></td>
+    <td>${productCategory(product)}
+      <span class="cell-detail" title="巴西利亚时间">${escapeHtml(listingLabel(product))}</span>
+    </td>
     <td>${productPrice(product)}${salesButton(product)}</td>
     <td>${salesMarkup(product, "monthly", true)}</td><td>${salesMarkup(product, "historical", true)}</td>
     <td>${products.discovery === "growth" ? growthEvidence(product) : delta(product[metric + "_sold_delta"])}</td>
     <td><strong class="score">${escapeHtml(product.opportunity_score)}</strong><span class="cell-detail">${escapeHtml(product.lifecycle)}</span></td>
-    <td>${platformRating(product)}<span class="cell-detail">${number(product.review_count)} 条</span></td>
-    <td><a class="btn soft small" href="${escapeHtml(productReviewLink(product.id))}" data-route>查看评论</a>
+    <td>${platformRating(product)}<span class="cell-detail">${product.review_count ? number(product.review_count)+" 条" : "评价数未公开"}</span></td>
+    <td>${product.is_favorite ? `<a class="btn soft small" href="${escapeHtml(productReviewLink(product.id))}" data-route>查看评论</a>` : '<span class="muted small">先收藏商品</span>'}
       <div class="product-edits">${productEditButtons(product)}${favoriteButton(product)}</div></td>
   </tr>`;
 }
@@ -752,12 +703,6 @@ async function loadProducts(page = 1, { focusFirst = false, reuseFacets = false 
     products.page = data.page;
     products.pages = updatePager("product", data);
     products.items = data.items;
-    const boards = byId("bsr-options");
-    const selectedPlatform = byId("platform").value;
-    boards.replaceChildren(...(data.boards || []).map(b => new Option("BSR · " + b.label, "amazon_bsr:" + b.board)));
-    boards.hidden = !boards.children.length;
-    byId("platform").value = selectedPlatform;
-    byId("bsr-order").hidden = !selectedPlatform.startsWith("amazon_bsr:");
     products.metric = params.get("sales_metric");
     byId("product-total").textContent = `${number(data.total)} 件商品`;
     renderProductFilterSummary(params);
@@ -868,14 +813,16 @@ function renderPriceChart(history) {
 
 let salesRequest = 0;
 function salesTrend(rows, monthly) {
-  const points = [...new Map(rows.map(row => [row.at.slice(0,10),row])).values()];
+  const exact = rows.filter(r => !r.estimated);
+  const points = exact.length >= 2 ? exact : rows.filter(r => r.estimated);
   if (points.length < 2) return "";
   const start = points[0], end = points.at(-1);
-  const time = r => Date.parse(r.at.slice(0,10));
+  const time = r => Date.parse(r.at);
+  if (time(end) <= time(start)) return "";
   const x = r => 26 + 508*(time(r)-time(start))/(time(end)-time(start));
-  const max = Math.max(1,...rows.map(r=>r.value));
+  const max = points.reduce((max, p) => Math.max(max, p.value), 1);
   const y = r => 104-88*r.value/max;
-  const dots = rows.map(r=>`<circle cx="${x(r)}" cy="${y(r)}" r="4" fill="${r.estimated ? '#bf690e':'var(--accent)'}"><title>${r.at.slice(0,10)} · ${number(r.value)}</title></circle>`).join("");
+  const dots = points.map(r=>`<circle cx="${x(r)}" cy="${y(r)}" r="4" fill="${r.estimated ? '#bf690e':'var(--accent)'}"><title>${escapeHtml(localTimestamp(r.at, priceDateTime))} · ${number(r.value)}</title></circle>`).join("");
   let label = "增长率不可比";
   if (start.value && ![start,end].some(r=>r.estimated)) {
     const rate = 100*(end.value-start.value)/start.value;
@@ -885,67 +832,120 @@ function salesTrend(rows, monthly) {
   const hot = monthly && base && time(end)-time(base)<=14*86400000 &&
     ![base,end].some(r=>r.estimated) && base.value>0 &&
     end.value>=50 && end.value>=base.value*1.5 && end.value-base.value>=20;
-  return `<p><b>${label}</b> · ${points.length} 个采样日${hot?" · <strong>爆款候选</strong>":""}</p>
+  return `<p><b>${label}</b> · ${points.length} 次${start.estimated ? "档位记录" : "精确采集"}${hot?" · <strong>爆款候选</strong>":""}</p>
     <svg viewBox="0 0 560 134" width="100%" role="img" aria-label="销量采样趋势">
     <path stroke="#cedbdf" d="M26 104H534"/>${dots}
-    <g font-size="12" fill="currentColor"><text x="20" y="127">${start.at.slice(0,10)}</text>
-    <text x="540" y="127" text-anchor="end">${end.at.slice(0,10)}</text></g></svg>
+    <g font-size="12" fill="currentColor"><text x="20" y="127">${escapeHtml(localTimestamp(start.at,priceDateTime))}</text>
+    <text x="540" y="127" text-anchor="end">${escapeHtml(localTimestamp(end.at,priceDateTime))}</text></g></svg>
     ${monthly?'<p class="muted small">爆款候选按末次月销 ≥ 50，较 7–14 天前最近一次有效对照增加 ≥ 20 件且增长 ≥ 50% 标记。仅供筛选。</p>':""}`;
 }
 
 
-async function showSalesHistory(product) {
+const salesLabels = { historical: "累计销量", monthly: "近月销量" };
+const salesSources = { legacy: "旧记录", list: "列表", card: "页面", detail: "详情", import: "导入" };
+
+function salesDifference(point) {
+  if (point?.delta == null) return '<span class="muted">—</span>';
+  const tip = point.compared_at ? ' title="比较时间 ' + escapeHtml(localTimestamp(point.compared_at, priceDateTime)) + '"' : "";
+  if (point.delta === 0) return `<span class="muted"${tip}>${point.estimated ? "同档" : "持平"}</span>`;
+  const sign = point.delta > 0 ? "+" : "";
+  return `<span class="delta ${point.delta > 0 ? "up" : "down"}"${tip}>${point.estimated ? "档位 " : ""}${sign}${number(point.delta)}</span>`;
+}
+
+function salesValue(point) {
+  return point ? number(point.value) + (point.estimated ? '<span class="sales-est">估算</span>' : "") : "—";
+}
+
+function salesTable(data, metric) {
+  const metrics = metric === "both" ? ["historical","monthly"] : [metric];
+  const readings = new Map();
+  const summary = metrics.map(key => {
+    for (const point of data[key]) {
+      const entry = readings.get(point.at) || { at:point.at };
+      entry[key] = point;
+      readings.set(point.at, entry);
+    }
+    const last = data[key].at(-1);
+    const latest = data[key].findLast(p => !p.estimated) || last;
+    return `<div><small>${salesLabels[key]}${latest !== last ? " · 最近精确值" : ""}</small>
+      <strong>${latest ? salesValue(latest) : "暂无数据"}</strong>${latest?.delta != null ? salesDifference(latest) : ""}
+      <small>${latest ? escapeHtml(localTimestamp(latest.at, priceDateTime)) : key === "monthly" ? "可从搜索或分类列表采集" : "可打开原商品页采集"}</small></div>`;
+  }).join("");
+  const entries = [...readings.values()].sort((a,b) => b.at.localeCompare(a.at));
+  const guide = "点「去 Shopee 搜索」，等结果中出现这件商品后返回。助手按店铺和商品 ID 匹配。详情页可能只显示销量档位。";
+  const top = `<div class="sales-summary">${summary}</div>`;
+  if (!entries.length) return top + `<p class="sales-note">${guide}</p>`;
+  const columns = metrics.map(key => `<th>${salesLabels[key]}</th><th>较上次</th>`).join("");
+  const rows = entries.map(entry => {
+    const cells = metrics.map(key => `<td>${salesValue(entry[key])}</td><td>${salesDifference(entry[key])}</td>`).join("");
+    const source = [...new Set(metrics.map(key => entry[key]).filter(Boolean).map(p => salesSources[p.source] || "采集"))].join(" / ");
+    return `<tr><td>${escapeHtml(localTimestamp(entry.at, priceDateTime))}</td>${cells}<td>${source}</td></tr>`;
+  });
+  const trend = metric === "both" ? "" : salesTrend(data[metric], metric === "monthly");
+  const hint = entries.length === 1 ? "目前只有一次记录，再次采集同一商品后可比较。" :
+    `共 ${number(entries.length)} 次采集，最新在前。${metric === "monthly" ? "近月数值不能相加。" : "累计回落表示公开数字下调，不能解读为当天销售量。"}`;
+  const incomplete = metrics.some(key => !entries[0][key] || entries[0][key].estimated);
+  return `${top}${trend}<p class="sales-note">${hint}${incomplete ? " " + guide : ""}</p>
+    <div class="table-wrap"><table><thead><tr><th>采集时间</th>${columns}<th>来源</th></tr></thead>
+      <tbody>${rows.join("")}</tbody></table></div>`;
+}
+
+function shopeeTitleSearch(title) {
+  const keywords = String(title || "").trim().split(/\s+/).slice(0, 10).join(" ").slice(0, 120);
+  if (!keywords || keywords === "未命名商品") return "";
+  const url = new URL("https://shopee.com.br/search");
+  url.searchParams.set("keyword", keywords);
+  return url.href;
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) return;
+  if (byId("sales-history").open) byId("sales-refresh").click();
+});
+
+async function showSalesHistory(product, selected = "both") {
   const dialog = byId("sales-history"), body = byId("sales-body"), controls = byId("sales-switch");
+  const refresh = byId("sales-refresh"), link = byId("sales-product");
   const request = ++salesRequest;
   byId("sales-name").textContent = product.title;
+  const search = byId("sales-search");
+  search.href = shopeeTitleSearch(product.title);
+  search.hidden = !search.getAttribute("href");
+  const href = webUrl(product.product_url);
+  link.hidden = !href;
+  link.href = href;
   controls.hidden = true;
   body.textContent = "正在读取销量记录…";
-  dialog.showModal();
+  if (!dialog.open) dialog.showModal();
+  refresh.disabled = true;
+  refresh.onclick = () => showSalesHistory(product, selected);
   try {
-    const data = await api(`/api/products/${product.id}/sales-history`);
+    const data = await api(`/api/products/${product.id}/sales-history`, { cache: "no-store" });
     if (request !== salesRequest || !dialog.open) return;
     const draw = metric => {
+      selected = metric;
       for (const button of controls.querySelectorAll("button")) {
         button.setAttribute("aria-pressed", String(button.dataset.series === metric));
       }
-      const monthly = metric === "monthly", rows = data[metric];
-      const hint = monthly ? "近月销量为滚动值，各次记录不能相加。" : "变化为两次采集间累计计数的差值，不能当作单日销量。";
-      if (!rows.length) {
-        body.innerHTML = '<p>尚未读到这个字段。下次采集到可用数据后会自动记录。</p>';
-        return;
-      }
-      const trend = salesTrend(rows, monthly);
-      const max = Math.max(1, ...rows.map(row=>row.value));
-      const values = rows.map((row,i)=>{
-        const prev = rows[i-1];
-        const diff = !prev || prev.estimated !== row.estimated ? "—" :
-          (row.value > prev.value ? "+" : "") + number(row.value - prev.value);
-        const kind = row.estimated ? "估算档位" : "数值";
-        return `<tr><td>${escapeHtml(localTimestamp(row.at,priceDateTime))}</td>
-          <td><div class="sales-value"><span style="width:${100*row.value/max}%"></span><b>${number(row.value)}</b></div></td>
-          <td>${diff}</td><td>${kind}${row.legacy ? " · 旧记录" : ""}</td></tr>`;
-      });
-      body.innerHTML = `${trend}<p>${rows.length===1 ? "仅有一次记录，再次采集同一商品后可对比。" : hint}</p>
-        <div class="table-wrap"><table><thead><tr><th>采集时间</th><th>${monthly?"近月":"累计"}销量</th><th>较上次</th><th>口径</th></tr></thead>
-        <tbody>${values.reverse().join("")}</tbody></table></div>`;
+      body.innerHTML = salesTable(data, metric);
     };
     controls.hidden = false;
     controls.onclick = event => {
       const metric = event.target.closest("button")?.dataset.series;
       if (metric) draw(metric);
     };
-    draw(data.historical.length || !data.monthly.length ? "historical" : "monthly");
+    draw(selected);
   } catch (error) {
-    if (request === salesRequest) body.textContent = error.message;
+    if (request === salesRequest) body.textContent = "读取销量失败，" + error.message;
+  } finally {
+    if (request === salesRequest) refresh.disabled = false;
   }
 }
 
 async function showPriceHistory(product) {
   const dialog = byId("price-history");
   const request = ++priceHistoryRequest;
-  const amazon = product.platform === "amazon_br";
-  byId("price-history-title").textContent = amazon ? "月购与价格记录" : "价格记录";
-  byId("amazon-history").hidden = true;
+  byId("price-history-title").textContent = "价格记录";
   byId("price-history-product").textContent = product.title;
   byId("price-history-latest").textContent = "正在读取价格记录…";
   for (const id of ["price-history-chart", "price-monthly", "price-events", "price-history-empty"]) byId(id).hidden = true;
@@ -954,12 +954,6 @@ async function showPriceHistory(product) {
   try {
     const data = await api(`/api/products/${product.id}/price-history`);
     if (request !== priceHistoryRequest || !dialog.open) return;
-    if (amazon) {
-      byId("amazon-history-rows").innerHTML = (data.badges || []).map(row =>
-        `<tr><td>${escapeHtml(row.observed_day)}</td><td>${number(row.threshold)}+</td></tr>`
-      ).join("") || '<tr><td colspan="2">尚未采集到公开月购档位</td></tr>';
-      byId("amazon-history").hidden = false;
-    }
     const checked = data.price_checked_at ? ` · 最近采集 ${localTimestamp(data.price_checked_at, priceDateTime)}` : "";
     byId("price-history-latest").textContent = `当前记录价 ${money(data.price)}${checked}`;
     monthlyPrices = new Map((data.months || []).map(entry => [entry.month, entry]));
@@ -1069,7 +1063,7 @@ async function loadReviewPicker(page = reviewPicker.page) {
           <strong lang="pt-BR" class="product-title">${escapeHtml(product.title)}</strong>
           <span class="card-meta">${platformTag(product.platform)}<span>${number(product.local_review_count)} 条评论</span></span>
         </div>
-      </a>`).join("") : '<p class="muted">没有找到商品。</p>';
+      </a>`).join("") : '<p class="muted">没有找到收藏商品。请先在选品雷达收藏需要查看评论的商品。</p>';
     observeImages(results);
     pager.hidden = data.pages < 2;
     byId("review-product-page").textContent = `${data.page} / ${data.pages}`;
@@ -1250,94 +1244,6 @@ async function loadReviews(page = 1) {
   }
 }
 
-async function loadTasks() {
-  try {
-    const items = await api("/api/tasks");
-    byId("task-rows").innerHTML = items.map(task => `<tr>
-      <td>${escapeHtml(task.name)}</td><td>${platformTag(task.platform)}</td><td>${escapeHtml(task.task_type)}</td>
-      <td>${escapeHtml(task.schedule)}</td><td><span class="pill">${escapeHtml(task.status)}</span></td>
-      <td>${escapeHtml(localTimestamp(task.created_at))}</td>
-    </tr>`).join("") || '<tr><td class="empty" colspan="6">暂无任务计划</td></tr>';
-  } catch (error) { toast(error.message); }
-}
-
-async function saveTask(event) {
-  event.preventDefault();
-  const dialog = byId("task-modal");
-  const error = byId("task-error");
-  if (dialog.dataset.busy === "true") return;
-  const task = {
-    name: readField("task-name"), platform: readField("task-platform"),
-    task_type: readField("task-type"), schedule: readField("task-schedule")
-  };
-  error.hidden = true;
-  setDialogBusy(dialog, true);
-  try {
-    await api("/api/tasks", jsonOptions("POST", task));
-    dialog.close();
-    toast("任务计划已保存");
-    loadTasks();
-  } catch (failure) {
-    error.textContent = failure.message;
-    error.hidden = false;
-  } finally {
-    setDialogBusy(dialog, false);
-  }
-}
-
-let helperTimer;
-function checkHelper() {
-  clearTimeout(helperTimer);
-  helperTimer = setTimeout(()=>{
-    byId("helper-state").textContent="当前页面未连接助手。安装后请刷新此页。";
-    byId("helper-state").dataset.ok="false";
-    byId("helper-setup").hidden=false;
-    byId("helper-progress").hidden=true;
-  },1000);
-  window.dispatchEvent(new Event("leida-assistant-check"));
-}
-window.addEventListener("leida-assistant-status", event=>{
-  if (currentPage!=="sources") return;
-  let s;
-  try { s=JSON.parse(event.detail); } catch { return; }
-  if (!s || !/^\d+\.\d+\.\d+$/.test(s.version)) return;
-  clearTimeout(helperTimer);
-  const ok=byId("app-version").textContent==="v"+s.version;
-  const state=byId("helper-state"), progress=byId("helper-progress");
-  state.textContent="助手已连接 · v"+s.version+(ok?"":" · 版本不一致，请重新加载助手");
-  state.dataset.ok=String(ok);
-  byId("helper-setup").hidden=ok;
-  progress.hidden=false;
-  const stamp=ms=>new Date(ms).toLocaleString("zh-CN",{hour12:false});
-  progress.textContent=["Shopee 自动复查",s.days?s.days+" 天周期":"",s.enabled?"已开启":s.days?"已暂停":"未开启",
-    s.note==="已暂停"?"":s.note,s.days?"已处理 "+number(s.index)+" 页，回报 "+number(s.checked)+" 条次":"",
-    s.lastAt?"最近回报 "+stamp(s.lastAt):"",s.enabled && s.until>Date.now()?"下轮 "+stamp(s.until):"",
-    s.enabled?"":"在 Chrome 工具栏点击 Leida 助手开启或继续"].filter(Boolean).join(" · ");
-});
-byId("check-helper").onclick=checkHelper;
-async function copySetup(value) {
-  if (!value) return toast("目录暂不可用，请刷新页面");
-  try { await navigator.clipboard.writeText(value); toast("已复制"); }
-  catch { toast("请手动复制 "+value); }
-}
-byId("copy-helper").onclick=()=>copySetup(byId("helper-dir").textContent);
-byId("copy-extensions").onclick=()=>copySetup("chrome://extensions");
-
-async function loadCaptureStatus() {
-  checkHelper();
-  const status = byId("capture-status");
-  try {
-    const { totals, last } = await api("/api/capture-status");
-    status.innerHTML = `<div class="rating-stats capture-totals">
-      <div><span>捕获响应</span><strong>${number(totals.events)}</strong></div>
-      <div><span>识别商品</span><strong>${number(totals.products)} 条次</strong></div>
-      <div><span>识别评论</span><strong>${number(totals.reviews)} 条次</strong></div>
-    </div><p class="muted small">${last
-      ? `最近采集 · ${escapeHtml(localTimestamp(last.captured_at))} · ${escapeHtml(last.source_type)} · 新增 ${number(last.new_product_count)} 件商品、${number(last.new_review_count)} 条评论`
-      : "暂无采集记录"}</p>`;
-  } catch (error) { status.textContent = error.message; }
-}
-
 async function loadLogs() {
   try {
     const items = await api("/api/logs");
@@ -1380,7 +1286,7 @@ async function showReviews() {
   loadReviewProduct();
   loadReviews(reviews.page);
   try {
-    if (!reviewTools) ({ reviewTools } = await import("./review_tools.js?v=0.10.38"));
+    if (!reviewTools) ({ reviewTools } = await import("./review_tools.js?v=0.10.40"));
     if (currentPage === "reviews" && id === reviews.scope) reviewTools.show(id);
   } catch {
     byId("review-translation-status").textContent = "评论工具加载失败，请刷新页面";
@@ -1389,10 +1295,19 @@ async function showReviews() {
 }
 
 let profitProduct;
+document.querySelectorAll("[data-profit-tab]").forEach(button => {
+  button.addEventListener("click", () => {
+    const active = button.dataset.profitTab;
+    for (const tab of document.querySelectorAll("[data-profit-tab]")) {
+      tab.setAttribute("aria-pressed", String(tab === button));
+      byId("profit-" + tab.dataset.profitTab).hidden = tab.dataset.profitTab !== active;
+    }
+  });
+});
 const pageLoaders = {
   profit: async () => {
-    const { mount } = await import("./profit.js?v=0.10.38");
-    mount(byId("profit"), profitProduct);
+    const { mount } = await import("./profit.js?v=0.10.40");
+    mount(byId("profit-tk"), profitProduct);
     profitProduct = null;
   },
   dashboard: () => Promise.all([loadStats(), loadAnalytics()]),
@@ -1401,9 +1316,7 @@ const pageLoaders = {
     return loadProducts(products.page);
   },
   reviews: showReviews,
-  tasks: loadTasks,
-  sources: loadCaptureStatus,
-  logs: loadLogs
+  data: loadLogs
 };
 
 let batchReturn = null;
@@ -1414,7 +1327,7 @@ function toggleBatch(show) {
   if (show) {
     byId("batch-back").textContent = "← 返回" + (titles[batchReturn?.page] || "选品雷达");
     batchTimer = setTimeout(() => {
-      byId("batch-help").textContent = "请打开顶部「采集助手」检查连接和安装目录，重新加载助手后刷新本页。";
+      byId("batch-help").textContent = "请在 Chrome 扩展管理页重新加载 Leida 助手，然后刷新本页。";
     }, 2500);
   }
   window.dispatchEvent(new Event(show ? "leida-batch-show" : "leida-batch-hide"));
@@ -1459,7 +1372,6 @@ function renderRoute({ focus = false } = {}) {
   byId("workspace-search").hidden = ownSearch;
   document.title = titles[currentPage] + " · Leida";
   byId("refresh-page").hidden = !pageLoaders[currentPage];
-  updateSubtitle();
   thumbnails?.disconnect();
   if (currentPage !== "reviews") {
     reviewTools?.show(null);
@@ -1543,7 +1455,7 @@ document.addEventListener("click", event => {
   if (!product) return;
   if (fromDetails) quickDetails.close();
   if (productAction === "favorite") toggleFavorite(button, product);
-  else if (productAction === "profit") { profitProduct = product; navigate("?page=profit"); }
+  else if (productAction === "profit") { profitProduct = product; document.querySelector('[data-profit-tab="tk"]').click(); navigate("?page=profit"); }
   else if (productAction === "sales") showSalesHistory(product);
   else if (productAction === "price") showPriceHistory(product);
   else if (productAction === "details") showProductQuickDetails(product);
@@ -1575,6 +1487,15 @@ byId("refresh-page").addEventListener("click", () => {
 });
 byId("product-filter").addEventListener("submit", event => {
   event.preventDefault();
+  const query = readField("q");
+  if (/^\d{8,20}$/.test(query) || /^https:\/\/(?:www\.)?shopee\.com\.br\/(?:product\/\d+\/\d+|[^/?#]+-i\.\d+\.\d+)\/?(?:[?#].*)?$/i.test(query)) {
+    // The starter filters can otherwise hide the very item just captured.
+    for (const field of ["min-price", "min-sales"]) {
+      const control = byId(field);
+      if (control.value === control.defaultValue) control.value = "";
+    }
+    byId("q").value = query.split(/[?#]/)[0];
+  }
   products.listingPeriods = new Set(products.pendingPeriods);
   if (!byId("listing-periods").hidden) {
     const disclosure = document.querySelector('[data-disclosure="listing-periods"]');
@@ -1630,7 +1551,6 @@ byId("review-keywords").addEventListener("click", event => {
   if (button) selectReviewKeyword({ key: button.dataset.keyword, label: button.firstElementChild.textContent });
 });
 byId("sales-metric").addEventListener("change", updateSalesLabel);
-byId("platform").addEventListener("change", applyPlatformPreset);
 byId("page-jump").addEventListener("submit", event => {
   event.preventDefault();
   const page = byId("jump-page").valueAsNumber;
@@ -1654,12 +1574,6 @@ for (const [direction, offset] of [["prev", -1], ["next", 1]]) {
 
 byId("product-editor-form").addEventListener("submit", event => { event.preventDefault(); saveProductEdit(); });
 byId("reset-category").addEventListener("click", () => saveProductEdit(true));
-byId("new-task").addEventListener("click", () => {
-  byId("task-form").reset();
-  byId("task-error").hidden = true;
-  byId("task-modal").showModal();
-});
-byId("task-form").addEventListener("submit", saveTask);
 document.querySelectorAll("dialog").forEach(dialog => dialog.addEventListener("cancel", event => {
   if (dialog.dataset.busy === "true") event.preventDefault();
 }));

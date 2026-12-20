@@ -26,7 +26,7 @@ def supported_url(url: str) -> bool:
         host = parsed.hostname or ""
         return (parsed.scheme == "https" and parsed.port in (None, 443) and not parsed.username
                 and any(host.endswith("." + domain) or host == domain for domain in (
-                    "susercontent.com", "shopeemobile.com", "ltwebstatic.com", "sheincdn.com", "m.media-amazon.com", "images-na.ssl-images-amazon.com",
+                    "susercontent.com", "shopeemobile.com", "ltwebstatic.com",
                 )))
     except ValueError:
         return False
@@ -46,7 +46,7 @@ class ImageRedirect(HTTPRedirectHandler):
 def download(url: str) -> bytes:
     if not supported_url(url):
         raise ValueError("Unsupported image CDN")
-    request = Request(url, headers={"User-Agent": "Leida/0.10.38", "Accept": "image/*"})
+    request = Request(url, headers={"User-Agent": "Leida/0.10.40", "Accept": "image/*"})
     with build_opener(ImageRedirect()).open(request, timeout=8) as response:
         content = response.read(MAX_SOURCE_BYTES + 1)
     if len(content) > MAX_SOURCE_BYTES:

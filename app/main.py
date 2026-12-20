@@ -13,7 +13,7 @@ import sys
 import threading
 import time
 import webbrowser
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timezone
 from http.client import HTTPConnection, HTTPException as HTTPClientError
 from pathlib import Path
 from typing import Annotated, Any
@@ -24,17 +24,17 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import amazon, image_cache, review_translation, sales_probe, recheck
+from . import image_cache, review_translation, sales_probe, recheck, sales_history as sales
 from .categories import CATEGORY_GROUPS, CATEGORY_ORIGIN_RANK, CATEGORIES, classify_stored_product
 from .collection_categories import (
     attach_collection_paths, collection_facets, collection_path, remember_category_context, save_collection_path,
 )
 from .database import DB_PATH, add_log, connect, initialize, normalize_existing_categories
 from .discovery import (
-    GROWTH_CATALOG, PAGE_PRODUCT_SOURCE, SHEIN_CARD_SOURCE, SHOPEE_CARD_SOURCE, STOREFRONT_HOSTS,
-    public_storefront_page, record_counter, shopee_listing_source, window_start,
+    GROWTH_CATALOG, PAGE_PRODUCT_SOURCE, SHOPEE_CARD_SOURCE, STOREFRONT_HOSTS,
+    public_storefront_page, shopee_listing_source, window_start,
 )
-from .parser import detect_platform, parse_products, parse_reviews, parse_shopee_products
+from .parser import parse_products, parse_reviews, parse_shopee_products
 from .price_tracking import monthly_price_history, observed_at, record_price, usable_price
 from .product_dates import listing_time
 from .product_trends import attach_product_trends
@@ -44,7 +44,7 @@ from .review_capture import reconcile_review_identity, review_target
 PLATFORM_HOST = "127.0.0.1"
 PLATFORM_PORT = 8765
 PLATFORM_URL = f"http://{PLATFORM_HOST}:{PLATFORM_PORT}"
-APP_VERSION = "0.10.38"
+APP_VERSION = "0.10.40"
 
 
 def resource_path(relative: str) -> Path:
@@ -122,46 +122,39 @@ def home():
 @app.get("/api/stats")
 def stats():
     with connect() as db:
-        product_count = db.execute("SELECT COUNT(*) FROM products").fetchone()[0]
-        review_total = db.execute("SELECT COUNT(*) FROM reviews").fetchone()[0]
+        product_count = db.execute("SELECT COUNT(*) FROM products WHERE platform='shopee'").fetchone()[0]
+        review_total = db.execute("""SELECT COUNT(*) FROM reviews r WHERE r.platform='shopee'
+            AND EXISTS (SELECT 1 FROM products p WHERE p.platform='shopee' AND p.is_favorite=1
+                        AND p.shop_id=r.shop_id AND p.item_id=r.item_id)""").fetchone()[0]
         review_count = db.execute(
             """SELECT COUNT(*) FROM reviews
-               WHERE CAST(substr(review_time,1,4) AS INTEGER) BETWEEN 2025 AND 2026"""
+               WHERE platform='shopee' AND CAST(substr(review_time,1,4) AS INTEGER) BETWEEN 2025 AND 2026
+                 AND EXISTS (SELECT 1 FROM products p WHERE p.platform='shopee' AND p.is_favorite=1
+                             AND p.shop_id=reviews.shop_id AND p.item_id=reviews.item_id)"""
         ).fetchone()[0]
         qualified = db.execute(
-            """SELECT COUNT(*) FROM products
-               WHERE price >= 32 AND monthly_sold >= 1000
+            """SELECT COUNT(*) FROM products INDEXED BY idx_products_dashboard_fast
+               WHERE platform='shopee' AND price >= 32 AND monthly_sold >= 1000
                  AND substr(created_at, 1, 4) IN ('2024','2025','2026')"""
         ).fetchone()[0]
-        task_count = db.execute("SELECT COUNT(*) FROM tasks").fetchone()[0]
-        favorites = db.execute("SELECT COUNT(*) FROM products WHERE is_favorite=1").fetchone()[0]
-        captures = db.execute("SELECT COUNT(*) FROM capture_events").fetchone()[0]
-        last_capture = db.execute("SELECT captured_at FROM capture_events ORDER BY id DESC LIMIT 1").fetchone()
+        favorites = db.execute("""SELECT COUNT(*) FROM products INDEXED BY idx_products_favorites
+            WHERE platform='shopee' AND is_favorite=1""").fetchone()[0]
     return {
         "products": product_count,
         "reviews": review_count,
         "review_total": review_total,
         "qualified": qualified,
-        "tasks": task_count,
         "favorites": favorites,
-        "captures": captures,
-        "last_capture": last_capture[0] if last_capture else None,
     }
 
 
 def product_query(params: dict[str, Any]) -> tuple[str, list[Any]]:
-    where = ["1=1"]
+    where = ["platform='shopee'"]
     values: list[Any] = []
     mapping = {
-        "platform": "platform = ?",
         "category": "category = ?",
         "collection_status": "collection_status = ?",
     }
-    platform = params.get("platform") or ""
-    if platform.startswith("amazon_bsr:"):
-        where.append("platform='amazon_br' AND id IN (SELECT product_id FROM amazon_bsr WHERE board=?)")
-        values.append(platform.split(":", 1)[1])
-        del mapping["platform"]
     for key, clause in mapping.items():
         if params.get(key):
             where.append(clause)
@@ -238,9 +231,18 @@ def product_query(params: dict[str, Any]) -> tuple[str, list[Any]]:
         where.append("shop_location LIKE ?")
         values.append("%" + str(params["location"]) + "%")
     if params.get("q"):
-        where.append("(title LIKE ? OR shop_name LIKE ? OR item_id = ?)")
-        term = "%" + str(params["q"]) + "%"
-        values.extend([term, term, str(params["q"]).strip().upper()])
+        q = str(params["q"]).strip()
+        # Full Shopee URLs identify the seller as well. Ignore tracking parameters.
+        link = re.fullmatch(r"https://(?:www\.)?shopee\.com\.br/(?:product/(\d+)/(\d+)|[^/?#]+-i\.(\d+)\.(\d+))/?(?:[?#].*)?", q, re.I)
+        if link:
+            where.append("platform='shopee' AND shop_id=? AND item_id=?")
+            values.extend([link[1] or link[3], link[2] or link[4]])
+        elif re.fullmatch(r"\d{8,20}", q):
+            where.append("item_id=?")
+            values.append(q)
+        else:
+            where.append("(title LIKE ? OR shop_name LIKE ? OR item_id = ?)")
+            values.extend(["%" + q + "%", "%" + q + "%", q.upper()])
     if params.get("discovered_since"):
         where.append("first_seen_at >= ?")
         values.append(params["discovered_since"])
@@ -304,8 +306,8 @@ def enrich_product(item: dict[str, Any]) -> dict[str, Any]:
         item["lifecycle"] = "热度回落"
     else:
         item["lifecycle"] = "继续观察"
-    item["historical_sold_quality"] = "估算" if item.get("historical_sold_estimated") else ("精确" if historical else "未知")
-    item["monthly_sold_quality"] = "估算" if item.get("monthly_sold_estimated") else ("精确" if monthly else "未知")
+    item["historical_sold_quality"] = "估算" if item.get("historical_sold_estimated") else ("精确" if historical or item.get("historical_sold_text") == "0" else "未知")
+    item["monthly_sold_quality"] = "估算" if item.get("monthly_sold_estimated") else ("精确" if monthly or item.get("monthly_sold_text") == "0" else "未知")
     return item
 
 
@@ -419,24 +421,11 @@ def products(
                 order_column = sort_columns.get(sort_by, "monthly_sold")
                 order = f"{order_column} {direction}"
             order += ", id DESC"
-        board = platform.split(":", 1)[1] if platform.startswith("amazon_bsr:") else ""
-        if board and sort_by == "bsr":
-            order = "(SELECT position FROM amazon_bsr b WHERE b.product_id=id AND b.board=?), id DESC"
-            values.append(board)
         rows = db.execute(
             f"SELECT {columns} FROM {catalog} WHERE {where} ORDER BY {order} LIMIT ? OFFSET ?",
             values + [page_size, (page - 1) * page_size],
         ).fetchall()
         items = [enrich_product(dict(row)) for row in rows]
-        by_id = {item["id"]: item for item in items if item["platform"] in amazon.MARKETS}
-        if by_id:
-            marks = ",".join("?" for _ in by_id)
-            for badge in db.execute(f"""SELECT product_id,board,label,position,observed_at FROM amazon_bsr
-                                       WHERE product_id IN ({marks}) ORDER BY observed_at DESC""", list(by_id)):
-                if not board or board == badge["board"]:
-                    by_id[badge["product_id"]].setdefault("bsr", []).append(dict(badge))
-        facets["boards"] = [dict(r) for r in db.execute(
-            "SELECT board,label,max(observed_at) AS stamp FROM amazon_bsr GROUP BY board ORDER BY label")]
         if include_collection_paths:
             attach_collection_paths(db, items, collection_parent, collection_child, paths)
         if not compact:
@@ -448,7 +437,7 @@ def products(
 def product_trend(product_id: int):
     item: dict[str, Any] = {"id": product_id}
     with connect() as db:
-        if db.execute("SELECT 1 FROM products WHERE id=?", (product_id,)).fetchone() is None:
+        if db.execute("SELECT 1 FROM products WHERE id=? AND platform='shopee'", (product_id,)).fetchone() is None:
             raise HTTPException(404, "商品不存在")
         attach_product_trends(db, [item])
     return {"trend": item.get("trend")}
@@ -466,7 +455,7 @@ def product_options(platform: str = "", locations_only: bool = False):
         if locations_only:
             return {"locations": locations}
         counts = category_counts(db, where, values)
-        platforms = [row[0] for row in db.execute("SELECT DISTINCT platform FROM products ORDER BY platform").fetchall()]
+        platforms = ["shopee"]
     return {
         "categories": [category for category in CATEGORIES if category in counts],
         "category_groups": CATEGORY_GROUPS, "category_counts": counts,
@@ -479,7 +468,7 @@ def product_detail(product_id: int):
     with connect() as db:
         row = db.execute(
             """SELECT id, platform, item_id, shop_id, title, category, shop_name, image_url, product_url
-               FROM products WHERE id=?""",
+               FROM products WHERE id=? AND platform='shopee'""",
             (product_id,),
         ).fetchone()
     if row is None:
@@ -492,7 +481,7 @@ def product_thumbnail(product_id: int, request: Request, size: int = 480):
     if size not in (160, 224, 320, 480):
         raise HTTPException(422, "Unsupported thumbnail size")
     with connect() as db:
-        row = db.execute("SELECT image_url FROM products WHERE id=?", (product_id,)).fetchone()
+        row = db.execute("SELECT image_url FROM products WHERE id=? AND platform='shopee'", (product_id,)).fetchone()
     if row is None or not row[0]:
         raise HTTPException(404, "商品图片不存在")
     url = row[0]
@@ -511,47 +500,17 @@ def product_thumbnail(product_id: int, request: Request, size: int = 480):
     return Response(content, media_type="image/webp", headers=headers)
 
 
-def legacy_monthly_sample(product):
-    """Read only a monthly counter backed by a saved Shopee response."""
-    if not product["raw_json"] or not product["imported_at"]:
-        return None
-    try:
-        raw = json.loads(product["raw_json"])
-        parsed = parse_products({"items": [raw]}, "shopee")[0]
-        if parsed.get("_monthly_available") and parsed["monthly_sold"] == product["monthly_sold"]:
-            stamp = datetime.fromisoformat(product["imported_at"])
-            stamp = stamp.replace(tzinfo=stamp.tzinfo or timezone.utc).astimezone(timezone.utc)
-            return dict(at=stamp.isoformat(timespec="microseconds"), value=product["monthly_sold"],
-                        estimated=bool(parsed["monthly_sold_estimated"]), legacy=True)
-    except (ValueError, IndexError, TypeError, AttributeError):
-        return None
-
-
 @app.get("/api/products/{product_id}/sales-history")
 def sales_history(product_id: int):
     with connect() as db:
         db.execute("BEGIN")
         product = db.execute(
-            "SELECT monthly_sold,imported_at,raw_json FROM products "
-            "WHERE id=? AND platform='shopee'", (product_id,),
+            """SELECT id,shop_id,item_id,historical_sold,monthly_sold,imported_at,first_seen_at,raw_json
+               FROM products WHERE id=? AND platform='shopee'""", (product_id,),
         ).fetchone()
         if not product:
             raise HTTPException(404, "找不到 Shopee 商品")
-        series = {}
-        for metric, table in (("historical","product_sales_observations"),("monthly","product_monthly_observations")):
-            points = []
-            for row in db.execute(f"SELECT * FROM {table} WHERE product_id=?", (product_id,)):
-                for prefix in ("first","last"):
-                    if prefix == "last" and row["first_at"] == row["last_at"]:
-                        continue
-                    points.append(dict(at=row[prefix+"_at"], value=row[prefix+"_sold"], estimated=bool(row["estimated"])))
-            series[metric] = points
-        legacy = legacy_monthly_sample(product)
-        if legacy and not any(p["at"][:19] <= legacy["at"][:19] for p in series["monthly"]):
-            series["monthly"].append(legacy)
-    for points in series.values():
-        points.sort(key=lambda p:p["at"])
-    return series
+        return sales.read_history(db, product)
 
 
 @app.get("/api/products/{product_id}/price-history")
@@ -559,7 +518,7 @@ def price_history(product_id: int, limit: int = 60):
     with connect() as db:
         db.execute("BEGIN")
         product = db.execute(
-            "SELECT platform, price, price_delta, price_checked_at, price_changed_at FROM products WHERE id=?", (product_id,),
+            "SELECT platform, price, price_delta, price_checked_at, price_changed_at FROM products WHERE id=? AND platform='shopee'", (product_id,),
         ).fetchone()
         if product is None:
             raise HTTPException(404, "商品不存在")
@@ -569,12 +528,7 @@ def price_history(product_id: int, limit: int = 60):
             (product_id, min(max(limit, 1), 200)),
         ).fetchall()
         months = monthly_price_history(db, product_id, product)
-        badges = []
-        if product["platform"] in amazon.MARKETS:
-            badges = [dict(row) for row in db.execute(
-                """SELECT observed_day, threshold FROM amazon_monthly_badges
-                   WHERE product_id=? ORDER BY observed_day DESC""", (product_id,))]
-    return {**dict(product), "history": [dict(row) for row in rows], "months": months, "badges": badges}
+    return {**dict(product), "history": [dict(row) for row in rows], "months": months}
 
 
 @app.patch("/api/products/{product_id}")
@@ -598,7 +552,7 @@ async def update_product(product_id: int, request: Request):
             if chosen_category is None:
                 db.execute("BEGIN IMMEDIATE")
                 row = db.execute(
-                    "SELECT platform, title, raw_json FROM products WHERE id=?", (product_id,),
+                    "SELECT platform, title, raw_json FROM products WHERE id=? AND platform='shopee'", (product_id,),
                 ).fetchone()
                 if row is None:
                     raise HTTPException(404, "商品不存在")
@@ -610,7 +564,7 @@ async def update_product(product_id: int, request: Request):
             updates.extend(("category=?", "category_origin=?"))
             values.extend((chosen_category, origin))
         values.append(product_id)
-        cur = db.execute("UPDATE products SET " + ",".join(updates) + " WHERE id=?", values)
+        cur = db.execute("UPDATE products SET " + ",".join(updates) + " WHERE id=? AND platform='shopee'", values)
         if cur.rowcount == 0:
             raise HTTPException(404, "商品不存在")
     return {"ok": True}
@@ -662,7 +616,7 @@ def review_query(
     all_years: bool = False,
     keyword: str = "",
 ) -> tuple[str, list[Any]]:
-    where = ["r.rating BETWEEN ? AND ?"]
+    where = ["r.platform='shopee'", "r.rating BETWEEN ? AND ?"]
     values: list[Any] = [min_rating, max_rating]
     if not all_years:
         where.append("CAST(substr(r.review_time,1,4) AS INTEGER) BETWEEN ? AND ?")
@@ -670,12 +624,12 @@ def review_query(
     if product_id is not None:
         where.append(
             """(r.platform, r.shop_id, r.item_id) =
-               (SELECT platform, shop_id, item_id FROM products WHERE id=?)"""
+               (SELECT platform, shop_id, item_id FROM products WHERE id=? AND is_favorite=1 AND platform='shopee')"""
         )
         values.append(product_id)
-    if platform:
-        where.append("r.platform = ?")
-        values.append(platform)
+    else:
+        where.append("""EXISTS (SELECT 1 FROM products p WHERE p.platform='shopee' AND p.is_favorite=1
+                        AND p.shop_id=r.shop_id AND p.item_id=r.item_id)""")
     if q:
         where.append("r.comment LIKE ?")
         values.append("%" + q + "%")
@@ -708,36 +662,26 @@ def review_query(
 def review_products(page: int = 1, q: str = ""):
     page_size = 30
     query = q.strip()
-    where = " WHERE p.title LIKE ? OR p.shop_name LIKE ?" if query else ""
+    where = " WHERE p.platform='shopee' AND p.is_favorite=1"
+    if query:
+        where += " AND (p.title LIKE ? OR p.shop_name LIKE ?)"
     values = [f"%{query}%"] * 2 if query else []
     with connect() as db:
         db.execute("BEGIN")
         total = db.execute(
-            "SELECT COUNT(*) FROM products p" + where, values,
+            "SELECT COUNT(*) FROM products p INDEXED BY idx_products_favorites" + where, values,
         ).fetchone()[0]
         pages = max(1, (total + page_size - 1) // page_size)
         page = max(1, min(page, pages))
         offset = (page - 1) * page_size
-        # Reviewed products sort first. For the unfiltered picker we can usually fill a page
-        # from just those identities. Include zero-review products at and beyond the boundary.
-        joins = ("LEFT JOIN",) if query else ("JOIN", "LEFT JOIN")
-        for join in joins:
-            items = db.execute(
-                f"""SELECT p.id, p.title, p.platform, p.image_url, selected.local_review_count
-                    FROM (
-                        SELECT p.id, COALESCE(r.count, 0) AS local_review_count
-                        FROM products p {join} (
-                            SELECT platform, shop_id, item_id, COUNT(*) AS count FROM reviews
-                            GROUP BY platform, shop_id, item_id
-                        ) r ON r.platform=p.platform AND r.shop_id=p.shop_id AND r.item_id=p.item_id
-                        {where}
-                        ORDER BY local_review_count DESC, p.id DESC LIMIT ? OFFSET ?
-                    ) selected JOIN products p ON p.id=selected.id
-                    ORDER BY selected.local_review_count DESC, p.id DESC""",
-                values + [page_size, offset],
-            ).fetchall()
-            if len(items) == min(page_size, total - offset):
-                break
+        items = db.execute(
+            f"""SELECT p.id, p.title, p.platform, p.image_url,
+                       (SELECT COUNT(*) FROM reviews r WHERE r.platform='shopee'
+                        AND r.shop_id=p.shop_id AND r.item_id=p.item_id) AS local_review_count
+                FROM products p INDEXED BY idx_products_favorites {where}
+                ORDER BY local_review_count DESC, p.id DESC LIMIT ? OFFSET ?""",
+            values + [page_size, offset],
+        ).fetchall()
     return {"items": [dict(item) for item in items], "page": page, "pages": pages, "total": total}
 
 
@@ -826,15 +770,6 @@ def translate_product_reviews(product_id: int, request: Request):
     return review_translation.status(product_id)
 
 
-def preserve_monthly(db, product_id, stamp):
-    old = db.execute("""SELECT monthly_sold,imported_at,raw_json FROM products WHERE id=?
-        AND NOT EXISTS (SELECT 1 FROM product_monthly_observations WHERE product_id=?)""",
-        (product_id, product_id)).fetchone()
-    legacy = legacy_monthly_sample(old) if old else None
-    if legacy and legacy["at"][:19] < stamp[:19]:
-        record_counter(db, product_id, legacy["at"], legacy["value"], int(legacy["estimated"]), monthly=True)
-
-
 def import_payload(
     payload: dict[str, Any], source: str = "数据导入", source_url: str = "", *,
     page_url: str = "", rechecking: bool = False, skip_existing: bool = False, browser_time: object = None, category_context: object = None,
@@ -842,44 +777,29 @@ def import_payload(
     if not isinstance(payload, dict):
         raise HTTPException(400, "JSON 顶层必须是对象")
     host = (urlparse(source_url).hostname or "").lower() if source_url else ""
-    if amazon.marketplace(source_url):
-        platform = amazon.marketplace(source_url)
-    elif host == "br.shein.com" or host.endswith(".br.shein.com"):
-        platform = "shein"
-    elif host == "shopee.com.br" or host.endswith(".shopee.com.br"):
-        platform = "shopee"
-    else:
-        platform = detect_platform(payload)
-    if platform in amazon.MARKETS:
-        products_found = amazon.parse(payload, platform)
-        board = amazon.board_key(page_url)
-        if board:
-            ranks = {row["asin"]: row["rank"] for row in payload["items"]
-                     if isinstance(row.get("asin"), str) and type(row.get("rank")) is int}
-            label = str(payload.get("board") or board).strip()[:120]
-        if not products_found:
-            raise HTTPException(400, "未识别到有效的 Amazon 商品")
-        reviews_found = []
-    elif rechecking:
+    if source_url and not (host == "shopee.com.br" or host.endswith(".shopee.com.br")):
+        raise HTTPException(400, "只支持 Shopee 巴西站数据")
+    metadata = payload.get("latam_collector")
+    declared_platform = str(metadata.get("platform") or "").lower() if isinstance(metadata, dict) else ""
+    if declared_platform and declared_platform != "shopee":
+        raise HTTPException(400, "只支持 Shopee 巴西站数据")
+    platform = "shopee"
+    if rechecking:
         products_found = parse_shopee_products(payload, metrics_only=True)
         reviews_found = []
     else:
         products_found = parse_products(payload, platform)
         reviews_found = parse_reviews(payload, platform)
-    listing_source = shopee_listing_source(page_url) if platform == "shopee" else ""
+    listing_source = shopee_listing_source(page_url)
     source_path = urlparse(source_url).path
-    card_observation = source_path in {SHOPEE_CARD_SOURCE, SHEIN_CARD_SOURCE, PAGE_PRODUCT_SOURCE}
+    card_observation = source_path in {SHOPEE_CARD_SOURCE, PAGE_PRODUCT_SOURCE}
     if source_path == PAGE_PRODUCT_SOURCE and not listing_source:
         listing_source = "browse"
-    if platform in amazon.MARKETS:
-        listing_source = "search" if urlparse(page_url).path.rstrip("/") == "/s" else "browse"
     lowered_source_path = source_path.lower()
-    is_review_source = any(marker in lowered_source_path for marker in ("get_ratings", "/comment/", "goods_review", "goods_comment"))
+    is_review_source = "get_ratings" in lowered_source_path
     is_detail_source = any(marker in lowered_source_path for marker in (
-        "item/get", "pdp/get_pc", "productdetail", "quickview", "detail_static", "detail_realtime",
+        "item/get", "pdp/get_pc",
     ))
-    if platform in amazon.MARKETS:
-        is_detail_source = listing_source == "browse"
     price_source = "import"
     if source_url:
         price_source = "card" if card_observation else "detail" if is_detail_source else "list"
@@ -897,42 +817,33 @@ def import_payload(
         captured_at = received.isoformat(timespec="microseconds")
         price_stamp = observed_at(browser_time, received)
         existing_columns = "id, dom_only, price, price_checked_at" if skip_existing else "*"
+        if skip_existing:
+            existing_columns += ", shop_id, item_id, historical_sold, monthly_sold, imported_at, first_seen_at, raw_json"
         for p in products_found:
             path = None if rechecking else collection_path(platform, p["title"], p["raw_json"], page_url, category_context)
             counters = []
             comparable = p.pop("_historical_observation", False)
-            if source_url and platform == "shopee" and not is_review_source:
+            if not is_review_source:
                 for metric, available in (("historical", comparable), ("monthly", p.get("_monthly_available"))):
                     if available:
                         counters.append((metric, p[metric+"_sold"], p[metric+"_sold_estimated"]))
                         sales_counts[metric] += 1
             price = None if is_review_source else usable_price(p["price"])
-            if platform == "shein":
-                # A goods ID is shared by the card and detail response, even when only the latter gives a mall ID.
-                existing = db.execute(
-                    f"""SELECT {existing_columns} FROM products WHERE platform='shein' AND item_id=?
-                        ORDER BY (shop_id=?) DESC, id LIMIT 1""",
-                    (p["item_id"], p["shop_id"]),
-                ).fetchone()
-            else:
-                existing = db.execute(
-                    f"SELECT {existing_columns} FROM products WHERE platform=? AND shop_id=? AND item_id=?",
-                    (p["platform"], p["shop_id"], p["item_id"]),
-                ).fetchone()
+            existing = db.execute(
+                f"SELECT {existing_columns} FROM products WHERE platform='shopee' AND shop_id=? AND item_id=?",
+                (p["shop_id"], p["item_id"]),
+            ).fetchone()
             if rechecking and not existing:
                 continue
+            if existing and (counters or not skip_existing):
+                sales.preserve_saved(db, existing)
             if existing and skip_existing:
                 if rechecking or card_observation or not existing["dom_only"]:
                     if not rechecking:
                         save_collection_path(db, existing["id"], path)
                     price_changes += record_price(db, existing["id"], existing, price, price_stamp, price_source)
-                    if rechecking and p.get("_monthly_available"):
-                        preserve_monthly(db, existing["id"], price_stamp)
                     checked += int(rechecking and bool(counters))
-                    for metric, sold, estimated in counters:
-                        record_counter(db, existing["id"], price_stamp, sold, estimated, monthly=metric=="monthly")
-                        if rechecking:
-                            recheck.update(db, existing["id"], metric, sold, estimated, p[metric+"_sold_text"], price_stamp)
+                    sales.record_samples(db, existing["id"], price_stamp, counters, price_source)
                     skipped_products += 1
                     continue
                 existing = db.execute("SELECT * FROM products WHERE id=?", (existing["id"],)).fetchone()
@@ -941,20 +852,11 @@ def import_payload(
             p.update(first_seen_at=captured_at, listing_source=listing_source, dom_only=int(card_observation), price=price or 0)
             if existing:
                 existing = dict(existing)
-                if platform == "shopee" and source_url and not is_review_source:
-                    preserve_monthly(db, existing["id"], price_stamp)
-                if platform == "shein" and existing["shop_id"] == "shein" and p["shop_id"] != "shein" and not card_observation:
-                    db.execute("UPDATE products SET shop_id=? WHERE id=?", (p["shop_id"], existing["id"]))
-                    db.execute(
-                        "UPDATE reviews SET shop_id=? WHERE platform='shein' AND item_id=? AND shop_id='shein'",
-                        (p["shop_id"], p["item_id"]),
-                    )
-                else:
-                    p["shop_id"] = existing["shop_id"]
+                p["shop_id"] = existing["shop_id"]
                 if CATEGORY_ORIGIN_RANK.get(existing["category_origin"], 0) > CATEGORY_ORIGIN_RANK[p["category_origin"]]:
                     p["category"] = existing["category"]
                     p["category_origin"] = existing["category_origin"]
-                if not historical_available:
+                if not historical_available or not comparable:
                     p["historical_sold"] = existing["historical_sold"]
                     p["historical_sold_text"] = existing["historical_sold_text"]
                     p["historical_sold_estimated"] = existing["historical_sold_estimated"]
@@ -969,10 +871,7 @@ def import_payload(
                 for nullable in ("shop_name", "shop_location", "product_url", "image_url"):
                     if not p.get(nullable):
                         p[nullable] = existing[nullable]
-                if platform in amazon.MARKETS:
-                    p["rating"] = p["rating"] or existing["rating"]
-                    p["review_count"] = p["review_count"] or existing["review_count"]
-                elif card_observation:
+                if card_observation:
                     p["rating"] = existing["rating"] or p["rating"]
                     p["review_count"] = existing["review_count"] or p["review_count"]
                     p["dom_only"] = existing["dom_only"]
@@ -985,6 +884,12 @@ def import_payload(
                 p["capture_count"] = int(existing["capture_count"] or 0) + 1
                 changed = any((p["historical_sold_delta"], p["monthly_sold_delta"]))
                 p["last_changed_at"] = captured_at if changed else existing["last_changed_at"]
+                # Only comparable sales samples may change these values.
+                p["last_changed_at"] = existing["last_changed_at"]
+                for metric in sales.METRICS:
+                    for suffix in ("", "_estimated", "_text", "_delta"):
+                        key = metric + "_sold" + suffix
+                        p[key] = existing[key]
                 updated_products += 1
             else:
                 p.update({
@@ -1029,21 +934,7 @@ def import_payload(
             ).fetchone()
             price_changes += record_price(db, saved["id"], existing, price, price_stamp, price_source)
             save_collection_path(db, saved["id"], path)
-            if platform in amazon.MARKETS and board and p["item_id"] in ranks:
-                db.execute("DELETE FROM amazon_bsr WHERE board=? AND position=? AND product_id<>?",
-                           (board, ranks[p["item_id"]], saved["id"]))
-                db.execute("""INSERT INTO amazon_bsr(product_id, board, label, position, observed_at)
-                              VALUES (?,?,?,?,?) ON CONFLICT(product_id,board) DO UPDATE SET
-                              label=excluded.label, position=excluded.position, observed_at=excluded.observed_at""",
-                           (saved["id"], board, label, ranks[p["item_id"]], captured_at))
-            if platform in amazon.MARKETS and monthly_available:
-                day = received.astimezone(timezone(timedelta(hours=-3))).date().isoformat()
-                db.execute("""INSERT INTO amazon_monthly_badges(product_id, observed_day, observed_at, threshold)
-                              VALUES (?, ?, ?, ?) ON CONFLICT(product_id, observed_day) DO UPDATE SET
-                              observed_at=excluded.observed_at, threshold=excluded.threshold""",
-                           (saved["id"], day, captured_at, p["monthly_sold"]))
-            for metric, sold, estimated in counters:
-                record_counter(db, saved["id"], price_stamp, sold, estimated, monthly=metric=="monthly")
+            sales.record_samples(db, saved["id"], price_stamp, counters, price_source)
         target = review_target(db, source_url, page_url, payload) if reviews_found and page_url else None
         for r in reviews_found:
             matches_target = target is not None and target.attach(r)
@@ -1082,12 +973,16 @@ def import_payload(
             """INSERT INTO capture_events(
                    source_type,source_url,product_count,review_count,new_product_count,new_review_count
                ) VALUES(?,?,?,?,?,?)""",
-            (source_type if source_url else source, source_url, len(products_found), new_reviews + updated_reviews, new_products, new_reviews),
+            (source_type if source_url else source,
+             recheck.event_source(source_url) if source_url and platform == "shopee" else source_url,
+             len(products_found), new_reviews + updated_reviews, new_products, new_reviews),
         )
         message = (
             f"识别商品 {len(products_found)} 条（新增 {new_products}、更新 {updated_products}、已采集跳过 {skipped_products}），"
             f"价格变动 {price_changes} 条，评论 {new_reviews + updated_reviews} 条（新增 {new_reviews}、更新 {updated_reviews}）"
         )
+        if platform == "shopee" and not is_review_source:
+            message += f"，累计销量 {sales_counts['historical']} 件商品、近月销量 {sales_counts['monthly']} 件商品"
         db.execute("INSERT INTO logs(source,message) VALUES (?,?)",(source,message))
     return {
         "ok": True,
@@ -1130,24 +1025,7 @@ async def import_json(request: Request):
     return import_payload(payload)
 
 
-CAPTURE_URL_MARKERS = {
-    "shopee": ("search_items", "recommend_v2", "get_ratings", "item/get", "pdp/get_pc"),
-    "shein": (
-        "/api/productlist/info/get", "/api/productinfo/productdetail/get",
-        "/api/productinfo/quickview/get", "/api/comment/abccommentinfo/query",
-        "/api/comment/abccommentimages/query", "/api/comment/abccommentsummary/get",
-        "/product/get_goods_review_detail", "/product/get_goods_comment_offset",
-        "/category/real_category_goods_list", "/product/get_products_by_keywords",
-        "/product/get_goods_detail_static_data", "/product/get_goods_detail_realtime_data",
-        "/api/productlist/firstgold/get", "/category/get_select_product_list",
-        "/category/get_tags_goods_list", "/category/category_daily_new",
-        "/category/get_products_by_discount_list", "/product/search/getpregoodscomponent",
-        "/product/search/getsearchcontentcarrier", "/search/card/non_category_by_keyword",
-        "/search/card/non_category_by_keywords", "/navigation-api/store/new-arrivals",
-        "/store-api/store/category/products", "/api/ccc/store/product/query",
-        "/__latam_collector_dom__/",
-    ),
-}
+CAPTURE_URL_MARKERS = ("search_items", "recommend_v2", "get_ratings", "item/get", "pdp/get_pc")
 
 
 @app.post("/api/capture")
@@ -1165,41 +1043,30 @@ async def capture_from_chrome(request: Request):
     except ValueError as exc:
         raise HTTPException(400, "采集来源地址无效") from exc
     host = (parsed_url.hostname or "").lower()
-    platform = ""
-    if host == "shopee.com.br" or host.endswith(".shopee.com.br"):
-        platform = "shopee"
-    elif host == "br.shein.com" or host.endswith(".br.shein.com"):
-        platform = "shein"
-    elif amazon.marketplace(source_url):
-        platform = amazon.marketplace(source_url)
-    if parsed_url.scheme != "https" or not platform:
-        raise HTTPException(403, "只接受已支持平台的公开商品数据")
+    platform = "shopee"
+    if parsed_url.scheme != "https" or not (host == "shopee.com.br" or host.endswith(".shopee.com.br")):
+        raise HTTPException(403, "只接受 Shopee 巴西站公开商品数据")
     page_url = str(body.get("page_url") or "")
-    if platform in amazon.MARKETS:
-        if not amazon.valid_capture(source_url, page_url, payload):
-            raise HTTPException(400, "仅支持 Amazon 公开搜索和商品详情")
-    elif platform == "shopee" and parsed_url.path == SHOPEE_CARD_SOURCE:
+    if parsed_url.path == SHOPEE_CARD_SOURCE:
         if host not in {"shopee.com.br", "www.shopee.com.br"} or not shopee_listing_source(page_url):
             raise HTTPException(400, "Shopee 商品卡片必须来自公开的分类或搜索页")
     elif parsed_url.path == PAGE_PRODUCT_SOURCE:
         if parsed_url.netloc.lower() not in STOREFRONT_HOSTS[platform] or not public_storefront_page(page_url, platform):
             raise HTTPException(400, "自动商品识别必须来自同平台的公开页面")
-    elif not any(marker in source_url.lower() for marker in CAPTURE_URL_MARKERS[platform]):
+    elif not any(marker in source_url.lower() for marker in CAPTURE_URL_MARKERS):
         raise HTTPException(400, "不是已支持的数据接口")
     if not isinstance(payload, dict):
         raise HTTPException(400, "响应内容不是 JSON 对象")
     refresh_products = body.get("refresh_products") is True and parsed_url.path != PAGE_PRODUCT_SOURCE
-    if platform in amazon.MARKETS:
-        refresh_products = True
-    rechecking = platform == "shopee" and body.get("recheck") is True
+    rechecking = body.get("recheck") is True
     if rechecking:
         refresh_products = False
     result = import_payload(
         payload, f"Chrome采集助手/{platform}", source_url, page_url=page_url, rechecking=rechecking, skip_existing=not refresh_products,
         browser_time=body.get("captured_at"), category_context=body.get("category_context"),
     )
-    if platform == "shopee" and not rechecking:
-        sales_probe.record(parsed_url.path, payload)
+    if not rechecking:
+        sales_probe.record(parsed_url.path, payload, result["sales_counts"], result["products"])
     result["refresh_products"] = refresh_products
     result["platform"] = platform
     result["source_url"] = source_url
@@ -1213,25 +1080,14 @@ app.get("/api/recheck/remaining")(recheck.remaining)
 @app.get("/api/extension-status")
 def extension_status():
     with connect() as db:
-        row = db.execute("SELECT (SELECT COUNT(*) FROM products), (SELECT COUNT(*) FROM reviews)").fetchone()
+        row = db.execute("""SELECT (SELECT COUNT(*) FROM products WHERE platform='shopee'),
+                          (SELECT COUNT(*) FROM reviews WHERE platform='shopee')""").fetchone()
     return {"products":row[0], "review_total":row[1]}
 
 
 @app.get("/api/shopee/sales-probe")
 def sales_probe_status():
     return {"samples": list(sales_probe.recent.copy())}
-
-
-@app.get("/api/capture-status")
-def capture_status():
-    with connect() as db:
-        last = db.execute("SELECT * FROM capture_events ORDER BY id DESC LIMIT 1").fetchone()
-        totals = db.execute(
-            """SELECT COUNT(*) events, COALESCE(SUM(product_count),0) products,
-                      COALESCE(SUM(review_count),0) reviews
-               FROM capture_events"""
-        ).fetchone()
-    return {"last": dict(last) if last else None, "totals": dict(totals)}
 
 
 @app.get("/api/analytics")
@@ -1241,47 +1097,23 @@ def analytics(compact: bool = False):
             """SELECT category, COUNT(*) product_count,
                       ROUND(AVG(price),2) avg_price,
                       SUM(monthly_sold) monthly_sales
-               FROM products GROUP BY category ORDER BY monthly_sales DESC"""
+               FROM products WHERE platform='shopee' GROUP BY category ORDER BY monthly_sales DESC"""
         ).fetchall()]
         quality = dict(db.execute(
             """SELECT
                  SUM(CASE WHEN monthly_sold_estimated=0 AND monthly_sold>0 THEN 1 ELSE 0 END) exact_count,
                  SUM(CASE WHEN monthly_sold_estimated=1 AND monthly_sold>0 THEN 1 ELSE 0 END) estimated_count,
                  SUM(CASE WHEN monthly_sold<=0 THEN 1 ELSE 0 END) missing_count
-               FROM products"""
+               FROM products WHERE platform='shopee'"""
         ).fetchone())
         fields = ("id, title, image_url, product_url, monthly_sold, monthly_sold_delta, "
                   "historical_sold_delta, price_delta, last_changed_at, imported_at") if compact else "*"
         movers = [dict(row) if compact else enrich_product(dict(row)) for row in db.execute(
-            f"""SELECT {fields} FROM products
-               WHERE monthly_sold_delta<>0 OR historical_sold_delta<>0 OR price_delta<>0
+            f"""SELECT {fields} FROM products INDEXED BY idx_products_movers
+               WHERE platform='shopee' AND (monthly_sold_delta<>0 OR historical_sold_delta<>0 OR price_delta<>0)
                ORDER BY last_changed_at DESC, ABS(monthly_sold_delta) DESC, ABS(historical_sold_delta) DESC LIMIT 8"""
         ).fetchall()]
     return {"categories": categories, "sales_quality": quality, "movers": movers}
-
-
-@app.get("/api/tasks")
-def tasks():
-    with connect() as db:
-        rows = db.execute("SELECT * FROM tasks ORDER BY id DESC").fetchall()
-    return [dict(row) for row in rows]
-
-
-@app.post("/api/tasks")
-async def create_task(request: Request):
-    body = await request.json()
-    name = str(body.get("name") or "").strip()
-    if not name:
-        raise HTTPException(400, "任务名称不能为空")
-    with connect() as db:
-        cur = db.execute(
-            "INSERT INTO tasks(name,platform,task_type,schedule,status,config_json) VALUES(?,?,?,?,?,?)",
-            (name, body.get("platform", "shopee"), body.get("task_type", "商品采集"),
-             body.get("schedule", "手动"), "待配置", json.dumps(body.get("config", {}), ensure_ascii=False)),
-        )
-        task_id = cur.lastrowid
-    add_log("任务中心", f"创建任务：{name}")
-    return {"ok": True, "id": task_id}
 
 
 @app.get("/api/logs")
@@ -1303,7 +1135,7 @@ def export_rows(kind: str) -> tuple[list[str], list[dict[str, Any]]]:
         query = (
             "SELECT " + ",".join("r." + column for column in columns) +
             ",t.translated_text AS comment_zh FROM reviews r " + review_translation.TRANSLATION_JOIN +
-            " ORDER BY r.review_time DESC"
+            " WHERE r.platform='shopee' ORDER BY r.review_time DESC"
         )
         columns.append("comment_zh")
     else:
@@ -1314,7 +1146,7 @@ def export_rows(kind: str) -> tuple[list[str], list[dict[str, Any]]]:
             "rating", "review_count", "created_at", "shop_name", "shop_location", "capture_count",
             "is_favorite", "note", "last_changed_at", "imported_at", "product_url", "image_url",
         ]
-        query = "SELECT " + ",".join(columns) + " FROM products ORDER BY historical_sold DESC"
+        query = "SELECT " + ",".join(columns) + " FROM products WHERE platform='shopee' ORDER BY historical_sold DESC"
     with connect() as db:
         rows = [dict(row) for row in db.execute(query).fetchall()]
     return columns, rows
@@ -1360,10 +1192,11 @@ def export_xlsx(kind: str):
 def system_info():
     return {
         "version": APP_VERSION,
+        "build": "shopee-lean",
         "database": str(DB_PATH),
         "extension_dir": str((Path(sys.executable).parent if getattr(sys, "frozen", False) else resource_path("")) / "chrome_extension"),
-        "connectors": {"amazon_br": "公开商品选品", "shopee": "Chrome采集助手可用", "shein": "Chrome采集助手可用", "mercadolivre": "待开发"},
-        "features": ["公开页面商品自动识别", "公开售价自动同步和历史记录", "Shopee/SHEIN 列表批量采集", "标准品类与手动改类", "Shopee 商品缩略图与历史补图", "SHEIN 自动滚动翻页", "暂停续采", "风控页安全停止", "静默伴随启动", "销量口径切换", "销量上下限", "数据可信度", "选品参考分", "收藏备注", "单品评论自动采集", "评论关键词", "评论本机中文翻译"],
+        "connectors": {"shopee": "Chrome 助手采集", "mercadolivre": "利润模板待补充"},
+        "features": ["Shopee 列表批量采集", "销量与价格历史", "收藏商品评论", "TK 利润核算", "导入导出与日志"],
     }
 
 

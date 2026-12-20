@@ -142,6 +142,9 @@ try {
     } | ConvertTo-Json -Depth 6
     $rating = Invoke-RestMethod -Uri "$url/api/capture" -Method Post -ContentType 'application/json' -Body $ratingFixture
     if ($rating.review_batch.item_id -ne '441') { throw 'The installed app did not link the review to its product.' }
+    $beforeFavorite = Invoke-RestMethod -Uri "$url/api/review-products?q=Caneta"
+    if ($beforeFavorite.total -ne 0) { throw 'The review picker included a product outside favorites.' }
+    Invoke-RestMethod -Uri "$url/api/products/1" -Method Patch -ContentType 'application/json' -Body '{"is_favorite":true}' | Out-Null
     $terms = Invoke-RestMethod -Uri "$url/api/products/1/review-keywords"
     $reviewProducts = Invoke-RestMethod -Uri "$url/api/review-products?q=Caneta"
     if ($reviewProducts.total -ne 1 -or $reviewProducts.items[0].id -ne 1 -or

@@ -24,6 +24,7 @@ class ReviewCaptureAnalysisTests(TestCase):
                     (3, "shein", "m1", "441", "Bolsa", "https://br.shein.com/Bolsa-p-441.html"),
                 ],
             )
+            db.execute("UPDATE products SET is_favorite=1 WHERE id IN (1,2)")
         self.client = self.enterContext(TestClient(app))
 
     def capture_shopee(self, ratings, *, shop="12", page="https://shopee.com.br/product/12/441"):
@@ -57,17 +58,19 @@ class ReviewCaptureAnalysisTests(TestCase):
         self.assertIsNone(collision["review_batch"])
         self.assertEqual(self.scoped_reviews(2)[0]["comment"], "Outra loja")
 
-    def test_shein_review_fills_the_shop_for_a_unique_known_item(self):
-        result = self.client.post("/api/capture", json={
+    def test_retired_platform_capture_is_rejected_without_changing_saved_data(self):
+        response = self.client.post("/api/capture", json={
             "page_url": "https://br.shein.com/Bolsa-p-441.html",
             "source_url": "https://br.shein.com/api/comment/abccommentinfo/query",
             "payload": {"data": {"commentList": [
                 {"goods_id": 441, "comment_id": "r-1", "comment_rank": 5, "comment": "Tamanho certo"},
                 {"goods_id": 442, "comment_id": "r-2", "comment_rank": 3, "comment": "Outro produto"},
             ]}},
-        }).json()
-        self.assertEqual(result["review_batch"]["ids"], ["r-1"])
-        self.assertEqual(self.scoped_reviews(3)[0]["shop_id"], "m1")
+        })
+        self.assertEqual(response.status_code, 403)
+        with database.connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM products WHERE platform='shein'").fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM reviews WHERE platform='shein'").fetchone()[0], 0)
 
     def test_keywords_count_distinct_reviews_and_keep_chinese_with_the_source(self):
         self.capture_shopee([

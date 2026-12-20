@@ -53,7 +53,7 @@ class DiscoveryTests(TestCase):
         self.assertEqual(original["note"], "Keep")
         self.assertIsNone(original["first_seen_at"])
 
-    def test_upgrade_marks_old_products_and_routine_capture_skips_their_updates(self):
+    def test_upgrade_refreshes_sales_but_preserves_existing_product_details(self):
         recorded = datetime.now(timezone.utc).isoformat(timespec="microseconds")
         with database.connect() as db:
             db.execute("ALTER TABLE products DROP COLUMN collection_status")
@@ -71,7 +71,7 @@ class DiscoveryTests(TestCase):
         [old] = self.catalog("", collection_status="existing")
         [new] = self.catalog("", collection_status="new")
         self.assertEqual((old["title"], old["note"], old["is_favorite"]), ("Old pot", "Keep", 1))
-        self.assertEqual((old["historical_sold"], old["capture_count"], old["first_seen_at"]), (4, 3, recorded))
+        self.assertEqual((old["historical_sold"], old["capture_count"], old["first_seen_at"]), (30, 3, recorded))
         self.assertEqual((new["shop_id"], new["title"], new["capture_count"]), ("13", "New pot", 1))
         self.assertEqual(self.capture([older, fresh]).json()["skipped_products"], 2)
         with database.connect() as db:
@@ -213,37 +213,7 @@ class DiscoveryTests(TestCase):
         for url in ("https://br.shein.com/", "https://shopee.com.br/checkout", "https://shopee.com.br/%6cogin"):
             self.assertEqual(self.client.post("/api/capture", json={**capture, "page_url": url}).status_code, 400)
 
-    def test_shein_card_and_detail_response_share_one_product_across_mall_id_changes(self):
-        site = "https://br.shein.com"
-        first = {
-            "source_url": site + PAGE_PRODUCT_SOURCE,
-            "page_url": site + "/whats-new",
-            "captured_at": (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat(),
-            "payload": {"data": {"products": [{"goods_id": "441", "goods_name": "Camisa", "sale_price": 39.5}]}}
-        }
-        self.assertEqual(self.client.post("/api/capture", json=first).json()["new_products"], 1)
-        [product] = self.catalog("recent")
-        self.client.patch(f"/api/products/{product['id']}", json={"note": "Keep", "is_favorite": True})
-        with database.connect() as db:
-            db.execute(
-                """INSERT INTO reviews(platform, item_id, shop_id, review_id, rating)
-                   VALUES ('shein', '441', 'shein', 'review-from-card', 4)"""
-            )
-        detail = {
-            "source_url": site + "/api/productinfo/productdetail/get",
-            "page_url": site + "/Camisa-p-441.html",
-            "payload": {"data": {"goods_id": "441", "goods_name": "Camisa", "sale_price": 35, "mall_code": "store-5",
-                                 "product_url": site + "/Camisa-p-441.html"}},
-        }
-        self.assertEqual(self.client.post("/api/capture", json=detail).json()["updated_products"], 1)
-        self.assertEqual(self.client.post("/api/capture", json=first).json()["skipped_products"], 1)
-        [after] = self.catalog("recent")
-        self.assertEqual((after["id"], after["price"], after["note"], after["is_favorite"], after["shop_id"]),
-                         (product["id"], 35, "Keep", 1, "store-5"))
-        reviews = self.client.get("/api/reviews", params={"product_id": after["id"], "all_years": True}).json()
-        self.assertEqual([review["review_id"] for review in reviews["items"]], ["review-from-card"])
-
-    def test_price_sync_updates_older_inventory_without_recollecting_other_fields(self):
+    def test_price_and_sales_refresh_without_recollecting_other_fields(self):
         with database.connect() as db:
             db.execute(
                 """INSERT INTO products(shop_id,item_id,title,price,monthly_sold,note,is_favorite,capture_count)
@@ -267,26 +237,9 @@ class DiscoveryTests(TestCase):
         self.assertEqual((saved["price"], saved["price_delta"], saved["price_checked_at"], saved["price_changed_at"]),
                          (37.9, -4.1, stamp(2), stamp(1)))
         self.assertEqual((saved["title"], saved["monthly_sold"], saved["note"], saved["is_favorite"], saved["capture_count"]),
-                         ("Caneta", 6, "Keep", 1, 4))
+                         ("Caneta", 80, "Keep", 1, 4))
         history = self.client.get(f"/api/products/{saved['id']}/price-history").json()["history"]
         self.assertEqual(history, [{"price": 37.9, "previous_price": 42, "observed_at": stamp(1), "source": "card"}])
-
-    def test_shein_price_history_starts_with_the_first_observed_price_then_records_increases(self):
-        site = "https://br.shein.com"
-        payload = {
-            "source_url": site + "/api/productlist/info/get",
-            "page_url": site + "/whats-new",
-            "payload": {"data": {"products": [{"goods_id": "5501", "goods_name": "Camisa"}]}},
-        }
-        self.assertEqual(self.client.post("/api/capture", json=payload).json()["new_products"], 1)
-        product = payload["payload"]["data"]["products"][0]
-        for price, expected in (("R$ 42,90", 0), ("R$ 49,90", 1), ("R$ 49,90", 0)):
-            product["sale_price"] = price
-            self.assertEqual(self.client.post("/api/capture", json=payload).json()["price_changes"], expected)
-        [saved] = self.catalog("price", platform="shein")
-        self.assertEqual((saved["price"], saved["price_delta"], saved["capture_count"]), (49.9, 7, 1))
-        result = self.client.get(f"/api/products/{saved['id']}/price-history").json()
-        self.assertEqual([(p["price"], p["previous_price"]) for p in result["history"]], [(49.9, 42.9), (42.9, None)])
 
     def test_listing_months_compare_filtered_inventory_and_use_brazilian_dates(self):
         with database.connect() as db:

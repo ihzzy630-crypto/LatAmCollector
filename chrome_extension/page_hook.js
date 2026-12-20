@@ -9,28 +9,9 @@
   const BULK_STATUS_EVENT = "LATAM_COLLECTOR_BULK_STATUS_V1";
   const REVIEW_ISSUE_EVENT = "LATAM_COLLECTOR_REVIEW_ISSUE_V1";
   const SHOPEE_MARKERS = ["search_items", "recommend_v2", "get_ratings", "item/get", "pdp/get_pc"];
-  const SHEIN_MARKERS = [
-    "/api/productlist/info/get", "/api/productinfo/productdetail/get",
-    "/api/productinfo/quickview/get", "/api/comment/abccommentinfo/query",
-    "/api/comment/abccommentimages/query", "/api/comment/abccommentsummary/get",
-    "/product/get_goods_review_detail", "/product/get_goods_comment_offset",
-    "/category/real_category_goods_list", "/product/get_products_by_keywords",
-    "/product/get_goods_detail_static_data", "/product/get_goods_detail_realtime_data",
-    "/api/productlist/firstgold/get", "/category/get_select_product_list",
-    "/category/get_tags_goods_list", "/category/category_daily_new",
-    "/category/get_products_by_discount_list", "/product/search/getpregoodscomponent",
-    "/product/search/getsearchcontentcarrier", "/search/card/non_category_by_keyword",
-    "/search/card/non_category_by_keywords", "/navigation-api/store/new-arrivals",
-    "/store-api/store/category/products", "/api/ccc/store/product/query"
-  ];
   const MAX_TEXT_LENGTH = 12 * 1024 * 1024;
   const SHOPEE_INTERVAL_MS = 3000;
-  const SHEIN_SCROLL_MIN_MS = 2600;
-  const SHEIN_SCROLL_MAX_MS = 4200;
-  const SHEIN_PAGE_PAUSE_MIN_MS = 6500;
-  const SHEIN_PAGE_PAUSE_MAX_MS = 10000;
   const SHOPEE_STOP_KEY = "LATAM_COLLECTOR_SHOPEE_STOP_V1";
-  const SHEIN_JOB_KEY = "LATAM_COLLECTOR_SHEIN_BULK_V1";
   let lastSearchUrl = "";
   let lastSearchPage = "";
   let lastSearchTotal = 0;
@@ -40,7 +21,6 @@
   let shopeeCheckpoint = null;
   let heldSearchList = null;
   let shopeeController = null;
-  let domTimer = 0;
   let bulkRunId = 0;
   let bulkRunning = false;
   let bulkProgress = {
@@ -52,7 +32,6 @@
     try {
       const host = new URL(String(url || location.href), location.href).hostname.toLowerCase();
       if (host === "shopee.com.br" || host.endsWith(".shopee.com.br")) return "shopee";
-      if (host === "br.shein.com" || host.endsWith(".br.shein.com")) return "shein";
     } catch (_) {}
     return "";
   }
@@ -61,9 +40,7 @@
     try {
       const parsed = new URL(String(url), location.href);
       const href = parsed.href.toLowerCase();
-      const platform = platformFromUrl(parsed.href);
-      const markers = platform === "shopee" ? SHOPEE_MARKERS : platform === "shein" ? SHEIN_MARKERS : [];
-      return markers.some((part) => href.includes(part));
+      return platformFromUrl(parsed.href) === "shopee" && SHOPEE_MARKERS.some((part) => href.includes(part));
     } catch (_) {
       return false;
     }
@@ -139,43 +116,6 @@
     });
   }
 
-  function sheinPageIssue() {
-    if (platformFromUrl(location.href) !== "shein") return "";
-    const path = location.pathname.toLowerCase();
-    const visibleText = String(document.body?.innerText || "");
-    const text = visibleText.slice(0, 10000).replace(/\s+/g, " ").toLowerCase();
-    const verificationFrame = [...document.querySelectorAll('iframe[src*="captcha" i],iframe[title*="captcha" i],iframe[src*="/risk/challenge" i]')].some(frame => {
-      const rect = frame.getBoundingClientRect();
-      return rect.width > 20 && rect.height > 20 && rect.bottom > 0 && rect.right > 0 &&
-        rect.top < window.innerHeight && rect.left < window.innerWidth && getComputedStyle(frame).visibility === "visible";
-    });
-    if (/验证您是人类|验证你是人类|我是人类/.test(visibleText) || verificationFrame || path.includes("/risk/challenge") || text.includes("verificar que você é humano") ||
-        text.includes("eu sou humano") || text.includes("verify you are human") || text.includes("captcha")) {
-      return "challenge";
-    }
-    const hasProducts = Boolean(document.querySelector('a[href*="-p-"],a[href*="goods_id="],a[data-goods-id]'));
-    if (text.includes("nenhum artigo encontrado") ||
-        (text.includes("por favor tente outras opções") && text.includes("ooops"))) {
-      return "empty";
-    }
-    if (!hasProducts && (text.includes("acesso negado") || text.includes("access denied") ||
-        text.includes("atividade incomum") || text.includes("unusual activity") || text.includes("too many requests"))) {
-      return "blocked";
-    }
-    return "";
-  }
-
-  function isSheinChallenge() {
-    return sheinPageIssue() === "challenge";
-  }
-
-  function sheinIssueMessage(issue) {
-    if (issue === "challenge") return "SHEIN 要求人工验证，任务已安全暂停；请手动完成验证后再继续";
-    if (issue === "empty") return "SHEIN 返回了空结果页，可能是临时限流或列表链接失效；任务已暂停，请点 Volte 返回并稍后继续";
-    if (issue === "blocked") return "SHEIN 暂时拒绝了页面访问；任务已暂停，请等待几分钟后手动刷新再继续";
-    return "";
-  }
-
   function productCount(payload) {
     if (Array.isArray(payload?.items)) return payload.items.length;
     if (Array.isArray(payload?.data?.units)) return payload.data.units.length;
@@ -212,17 +152,6 @@
       return parsed.pathname + "?" + parsed.searchParams.toString();
     } catch (_) {
       return "";
-    }
-  }
-
-  function sheinSourceKey(url = location.href) {
-    try {
-      const parsed = new URL(url, location.href);
-      for (const name of ["page", "ici", "src_identifier", "src_module", "src_tab_page_id"]) parsed.searchParams.delete(name);
-      parsed.searchParams.sort();
-      return parsed.pathname + "?" + parsed.searchParams.toString();
-    } catch (_) {
-      return location.pathname;
     }
   }
 
@@ -399,31 +328,6 @@
     return new Promise((resolve) => setTimeout(resolve, milliseconds));
   }
 
-  function pacedDelay(minimum, maximum) {
-    const low = Math.max(0, Number(minimum) || 0);
-    const high = Math.max(low, Number(maximum) || low);
-    return delay(Math.floor(low + Math.random() * (high - low + 1)));
-  }
-
-  function textOf(element) {
-    return String(element?.textContent || "").replace(/\s+/g, " ").trim();
-  }
-
-  const SHEIN_PRODUCT_LINKS = 'a[href*="-p-"],a[href*="goods_id="],a[href*="product_id="]';
-
-  function scanSheinProducts() {
-    const cards = globalThis.LatAmProductCards;
-    const page = cards.publicPage(location.href);
-    if (page?.platform !== "shein" || sheinPageIssue()) return [];
-    return [...cards.scan(document, page, false).values()];
-  }
-
-  function publishSheinDom(products) {
-    if (!products.length) return;
-    const source = new URL("/__latam_collector_dom__/product-list", location.origin);
-    publish(source.href, globalThis.LatAmProductCards.payload("shein", products));
-  }
-
   async function runShopeeBulk(command) {
     const pageIssue = currentShopeeIssue();
     if (pageIssue) stopShopee(pageIssue);
@@ -519,199 +423,13 @@
     }
   }
 
-  function readSheinJob() {
-    try { return JSON.parse(sessionStorage.getItem(SHEIN_JOB_KEY) || "null"); } catch (_) { return null; }
-  }
-
-  function loadSheinJob(command) {
-    const stored = readSheinJob();
-    if ((command.resume || stored?.waitingForVerification) && stored && stored.sourceKey === sheinSourceKey()) {
-      stored.waitingForVerification = false;
-      stored.running = true;
-      stored.maxItems = Math.min(6000, Math.max(20, Number(command.maxItems) || stored.maxItems || 3000));
-      return stored;
-    }
-    return {
-      running: true, sourceKey: sheinSourceKey(),
-      maxItems: Math.min(6000, Math.max(20, Number(command.maxItems) || 3000)),
-      page: 0, captured: 0, seenIds: [], visitedUrls: []
-    };
-  }
-
-  function saveSheinJob(job) {
-    try { sessionStorage.setItem(SHEIN_JOB_KEY, JSON.stringify(job)); } catch (_) {}
-  }
-
-  function clearSheinJob() {
-    try { sessionStorage.removeItem(SHEIN_JOB_KEY); } catch (_) {}
-  }
-
-  async function scrollSheinPage(job, currentRunId) {
-    let stableRounds = 0;
-    let previousHeight = 0;
-    let previousCount = 0;
-    const collected = new Map();
-    const seen = new Set(job.seenIds);
-    for (let round = 0; round < 80 && bulkRunning && currentRunId === bulkRunId; round += 1) {
-      const issue = sheinPageIssue();
-      if (issue) throw new Error(sheinIssueMessage(issue));
-      for (const item of scanSheinProducts()) collected.set(item.goods_id, item);
-      const visibleUnique = collected.size;
-      const height = Math.max(document.body?.scrollHeight || 0, document.documentElement?.scrollHeight || 0);
-      emitBulkStatus("running", {
-        platform: "shein", page: job.page + 1, captured: job.seenIds.length,
-        nextOffset: job.seenIds.length, maxItems: job.maxItems,
-        message: `SHEIN 第 ${job.page + 1} 页已加载 ${visibleUnique} 件，正在自动滚动…`
-      });
-      if (seen.size + [...collected.keys()].filter(id => !seen.has(id)).length >= job.maxItems) break;
-      window.scrollTo({ top: height, behavior: "smooth" });
-      await pacedDelay(SHEIN_SCROLL_MIN_MS, SHEIN_SCROLL_MAX_MS);
-      const issueAfterScroll = sheinPageIssue();
-      if (issueAfterScroll) throw new Error(sheinIssueMessage(issueAfterScroll));
-      const nextHeight = Math.max(document.body?.scrollHeight || 0, document.documentElement?.scrollHeight || 0);
-      for (const item of scanSheinProducts()) collected.set(item.goods_id, item);
-      const nextCount = collected.size;
-      stableRounds = nextHeight === previousHeight && nextCount === previousCount ? stableRounds + 1 : 0;
-      previousHeight = nextHeight;
-      previousCount = nextCount;
-      if (stableRounds >= 3) break;
-    }
-    for (const item of scanSheinProducts()) collected.set(item.goods_id, item);
-    return [...collected.values()];
-  }
-
-  function nextSheinPageTarget() {
-    const candidates = [...document.querySelectorAll(
-      'a[rel="next"],[class*="pagination" i] a,[class*="pagination" i] button,[id*="pagination" i] a,[id*="pagination" i] button,nav[aria-label*="pag" i] a,nav[aria-label*="pag" i] button'
-    )];
-    for (const element of candidates) {
-      const inPagination = element.matches('a[rel="next"]') || Boolean(element.closest(
-        '[class*="pagination" i],[id*="pagination" i],nav[aria-label*="pag" i]'
-      ));
-      if (!inPagination) continue;
-      const label = [textOf(element), element.getAttribute("aria-label"), element.getAttribute("title"), element.className]
-        .filter(Boolean).join(" ");
-      if (!/(pr[oó]xim|seguinte|next|pagination-next|\u203a|\u00bb)/i.test(label)) continue;
-      if (element.disabled || element.getAttribute("aria-disabled") === "true" || String(element.className).toLowerCase().includes("disabled")) continue;
-      const href = element.tagName === "A" ? element.href : "";
-      if (href && platformFromUrl(href) !== "shein") continue;
-      if (href && (href === location.href || sheinSourceKey(href) !== sheinSourceKey(location.href))) continue;
-      return { element, href };
-    }
-    return null;
-  }
-
-  async function waitForSheinPageChange(previousSignature) {
-    for (let attempt = 0; attempt < 30; attempt += 1) {
-      await delay(800);
-      const issue = sheinPageIssue();
-      if (issue) throw new Error(sheinIssueMessage(issue));
-      const signature = scanSheinProducts().map((item) => item.goods_id).slice(0, 8).join("|");
-      if (signature && signature !== previousSignature) return true;
-    }
-    return false;
-  }
-
-  async function runSheinBulk(command) {
-    if (bulkRunning) return;
-    const initialIssue = sheinPageIssue();
-    if (initialIssue) {
-      let stored = null;
-      try { stored = JSON.parse(sessionStorage.getItem(SHEIN_JOB_KEY) || "null"); } catch (_) {}
-      if (stored?.running) { stored.running = false; stored.waitingForVerification = initialIssue === "challenge"; saveSheinJob(stored); }
-      emitBulkStatus("error", {
-        platform: "shein", captured: stored?.seenIds?.length || 0,
-        nextOffset: stored?.seenIds?.length || 0, message: sheinIssueMessage(initialIssue)
-      });
-      return;
-    }
-    const job = loadSheinJob(command);
-    const currentRunId = ++bulkRunId;
-    bulkRunning = true;
-    saveSheinJob(job);
-    emitBulkStatus("running", {
-      platform: "shein", page: job.page, captured: job.captured, nextOffset: job.captured,
-      sourceKey: job.sourceKey, maxItems: job.maxItems,
-      message: command.resume ? "正在继续 SHEIN 采集…" : "正在读取 SHEIN 当前列表…"
-    });
-    try {
-      while (bulkRunning && currentRunId === bulkRunId && job.seenIds.length < job.maxItems) {
-        const currentUrl = location.href;
-        job.pageUrl = currentUrl;
-        saveSheinJob(job);
-        const products = await scrollSheinPage(job, currentRunId);
-        if (!bulkRunning || currentRunId !== bulkRunId) return;
-        const seen = new Set(job.seenIds);
-        const fresh = products.filter((item) => !seen.has(item.goods_id)).slice(0, job.maxItems - seen.size);
-        if (fresh.length) {
-          publishSheinDom(fresh);
-          for (const item of fresh) seen.add(item.goods_id);
-          job.seenIds = [...seen];
-        }
-        job.page += 1;
-        job.captured = job.seenIds.length;
-        if (!job.visitedUrls.includes(currentUrl)) job.visitedUrls.push(currentUrl);
-        saveSheinJob(job);
-        if (job.captured >= job.maxItems) {
-          job.running = false;
-          saveSheinJob(job);
-          bulkRunning = false;
-          emitBulkStatus("done", { platform: "shein", page: job.page, captured: job.captured, nextOffset: job.captured, message: `已达到本次上限 ${job.maxItems} 件` });
-          return;
-        }
-        const next = nextSheinPageTarget();
-        if (!next) {
-          job.running = false;
-          saveSheinJob(job);
-          bulkRunning = false;
-          emitBulkStatus("done", { platform: "shein", page: job.page, captured: job.captured, nextOffset: job.captured, message: `当前 SHEIN 列表已采集完，共 ${job.captured} 件` });
-          return;
-        }
-        if (next.href && job.visitedUrls.includes(next.href)) {
-          job.running = false;
-          saveSheinJob(job);
-          bulkRunning = false;
-          emitBulkStatus("done", { platform: "shein", page: job.page, captured: job.captured, nextOffset: job.captured, message: `检测到重复分页，已保留 ${job.captured} 件` });
-          return;
-        }
-        const previousSignature = products.map((item) => item.goods_id).slice(0, 8).join("|");
-        emitBulkStatus("running", { platform: "shein", page: job.page, captured: job.captured, nextOffset: job.captured, message: `已保存 ${job.captured} 件，安全间隔后进入下一页…` });
-        window.scrollTo(0, 0);
-        saveSheinJob(job);
-        await pacedDelay(SHEIN_PAGE_PAUSE_MIN_MS, SHEIN_PAGE_PAUSE_MAX_MS);
-        if (!bulkRunning || currentRunId !== bulkRunId) return;
-        const issueBeforePage = sheinPageIssue();
-        if (issueBeforePage) throw new Error(sheinIssueMessage(issueBeforePage));
-        if (next.href) {
-          job.pageUrl = next.href;
-          saveSheinJob(job);
-          location.assign(next.href);
-          return;
-        }
-        next.element.click();
-        const changed = await waitForSheinPageChange(previousSignature);
-        if (!changed) throw new Error("SHEIN 下一页在 24 秒内没有加载，任务已暂停，避免连续重复点击");
-        await pacedDelay(SHEIN_SCROLL_MIN_MS, SHEIN_SCROLL_MAX_MS);
-      }
-    } catch (error) {
-      if (currentRunId !== bulkRunId) return;
-      job.waitingForVerification = error?.message === sheinIssueMessage("challenge");
-      job.running = false;
-      saveSheinJob(job);
-      bulkRunning = false;
-      emitBulkStatus("error", { platform: "shein", page: job.page, captured: job.seenIds.length, nextOffset: job.seenIds.length, message: error?.message || String(error) });
-    }
-  }
-
   async function runBulk(command) {
     if (bulkRunning) {
       emitBulkStatus("running", { message: "批量采集已经在运行" });
       return;
     }
-    const platform = platformFromUrl(location.href);
-    if (platform === "shopee") await runShopeeBulk(command);
-    else if (platform === "shein") await runSheinBulk(command);
-    else emitBulkStatus("error", { message: "请先打开 Shopee 或 SHEIN 巴西站商品列表" });
+    if (platformFromUrl(location.href) === "shopee") await runShopeeBulk(command);
+    else emitBulkStatus("error", { message: "请先打开 Shopee 巴西站商品列表" });
   }
 
   function prepareShopeeQueue() {
@@ -736,13 +454,7 @@
           const issue = currentShopeeIssue();
           if (issue) stopShopee(issue);
         }
-        const status = platformFromUrl(location.href) === "shopee" ? shopeeStatusForTab() : bulkProgress;
-        const issue = platformFromUrl(location.href) === "shein" && sheinPageIssue();
-        if (issue) {
-          dispatchBulkStatus({ ...status, platform: "shein", status: "blocked", message: sheinIssueMessage(issue), snapshot: true });
-        } else {
-          dispatchBulkStatus({ ...status, snapshot: true });
-        }
+        dispatchBulkStatus({ ...shopeeStatusForTab(), snapshot: true });
       } else if (command.action === "save_category" && platformFromUrl(location.href) === "shopee") {
         const issue = currentShopeeIssue();
         if (issue) stopShopee(issue);
@@ -754,11 +466,6 @@
         bulkRunning = false;
         bulkRunId += 1;
         shopeeController?.abort();
-        if (platformFromUrl(location.href) === "shein") {
-          let job = null;
-          try { job = JSON.parse(sessionStorage.getItem(SHEIN_JOB_KEY) || "null"); } catch (_) {}
-          if (job) { job.running = false; job.waitingForVerification = false; saveSheinJob(job); }
-        }
         emitBulkStatus("stopped", { message: "已暂停，可稍后继续" });
       } else if (command.action === "start") {
         runBulk(command);
@@ -829,49 +536,8 @@
     return originalSend.apply(this, args);
   };
 
-  function initializeSheinPage() {
-    if (platformFromUrl(location.href) !== "shein") return;
-    const check = () => {
-      const issue = sheinPageIssue();
-      if (bulkRunning && issue !== "challenge") return;
-      const job = readSheinJob();
-      if (issue) {
-        if (job?.running) {
-          if (bulkRunning) { bulkRunning = false; bulkRunId += 1; }
-          job.running = false;
-          job.waitingForVerification = issue === "challenge";
-          saveSheinJob(job);
-          emitBulkStatus("error", { platform: "shein", page: job.page, captured: job.seenIds.length,
-            nextOffset: job.seenIds.length, sourceKey: job.sourceKey, message: sheinIssueMessage(issue) });
-        }
-        return;
-      }
-      if ((job?.running || job?.waitingForVerification) && job.sourceKey === sheinSourceKey()) {
-        if (!document.querySelector(SHEIN_PRODUCT_LINKS)) return;
-        if (job.waitingForVerification && job.pageUrl && platformFromUrl(job.pageUrl) === "shein" &&
-            sheinSourceKey(job.pageUrl) === job.sourceKey &&
-            new URL(job.pageUrl).searchParams.get("page") !== new URL(location.href).searchParams.get("page")) {
-          job.waitingForVerification = false;
-          job.running = true;
-          saveSheinJob(job);
-          location.assign(job.pageUrl);
-          return;
-        }
-        runSheinBulk({ resume: true, maxItems: job.maxItems });
-        return;
-      }
-    };
-    const schedule = () => {
-      if (domTimer) return;
-      domTimer = setTimeout(() => { domTimer = 0; check(); }, 1800);
-    };
-    schedule();
-    const observer = new MutationObserver(schedule);
-    if (document.body) observer.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true });
-  }
-
   function initializePage() {
-    if (platformFromUrl(location.href) !== "shopee") return initializeSheinPage();
+    if (platformFromUrl(location.href) !== "shopee") return;
     const checkPage = () => {
       const issue = currentShopeeIssue();
       if (issue) stopShopee(issue);

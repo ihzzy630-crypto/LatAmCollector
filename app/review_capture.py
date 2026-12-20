@@ -6,15 +6,7 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-REVIEW_PATHS = {
-    "shopee": ("/get_ratings",),
-    "shein": (
-        "/api/comment/abccommentinfo/query",
-        "/api/comment/abccommentimages/query",
-        "/product/get_goods_review_detail",
-        "/product/get_goods_comment_offset",
-    ),
-}
+REVIEW_PATH = "/get_ratings"
 
 
 @dataclass(frozen=True)
@@ -30,7 +22,7 @@ class ReviewTarget:
         shop_id = review["shop_id"]
         if item_id != self.item_id and (item_id or not self.verified_request):
             return False
-        generic_shop = not shop_id or (self.platform == "shein" and shop_id == "shein")
+        generic_shop = not shop_id
         if shop_id != self.shop_id and not generic_shop:
             return False
         # Shopee's shop identity is required in either the row or request.
@@ -54,8 +46,6 @@ def _public_url(value: str):
 def _platform(host: str | None) -> str:
     if host in ("shopee.com.br", "www.shopee.com.br"):
         return "shopee"
-    if host in ("br.shein.com", "www.br.shein.com"):
-        return "shein"
     return ""
 
 
@@ -73,40 +63,20 @@ def review_target(db: sqlite3.Connection, source_url: str, page_url: str, payloa
     platform = _platform(page.hostname)
     if not platform or platform != _platform(source.hostname):
         return None
-    if not source.path.lower().rstrip("/").endswith(REVIEW_PATHS[platform]):
+    if not source.path.lower().rstrip("/").endswith(REVIEW_PATH):
         return None
 
     query = parse_qs(source.query, keep_blank_values=True)
-    if platform == "shopee":
-        path = page.path.rstrip("/")
-        match = re.fullmatch(r"/product/(\d+)/(\d+)", path, re.I) or re.search(r"-i\.(\d+)\.(\d+)$", path, re.I)
-        if not match:
-            return None
-        shop_id, item_id = match.groups()
-        request_shop = _identifier(query, ("shopid", "shop_id"))
-        request_item = _identifier(query, ("itemid", "item_id"))
-        if (request_shop and request_shop != shop_id) or (request_item and request_item != item_id):
-            return None
-        return ReviewTarget(platform, shop_id, item_id, bool(request_shop and request_item))
-
-    match = re.search(r"-p-(\d+)(?:\.html)?/?$", page.path, re.I)
-    item_id = match[1] if match else ""
-    if not item_id and re.fullmatch(r"/(?:product|goods)(?:/detail|\.html)?/?", page.path, re.I):
-        item_id = _identifier(parse_qs(page.query, keep_blank_values=True), ("goods_id", "product_id"))
-    if not re.fullmatch(r"\d+", item_id):
+    path = page.path.rstrip("/")
+    match = re.fullmatch(r"/product/(\d+)/(\d+)", path, re.I) or re.search(r"-i\.(\d+)\.(\d+)$", path, re.I)
+    if not match:
         return None
-    request_item = _identifier(query, ("goods_id", "goodsId", "product_id", "productId"))
-    data = payload.get("data")
-    if isinstance(data, dict) and not request_item:
-        request_item = str(data.get("goods_id") or data.get("goodsId") or "")
-    if request_item and request_item != item_id:
+    shop_id, item_id = match.groups()
+    request_shop = _identifier(query, ("shopid", "shop_id"))
+    request_item = _identifier(query, ("itemid", "item_id"))
+    if (request_shop and request_shop != shop_id) or (request_item and request_item != item_id):
         return None
-    shops = db.execute(
-        "SELECT shop_id FROM products WHERE platform='shein' AND item_id=? LIMIT 2", (item_id,),
-    ).fetchall()
-    if len(shops) != 1:
-        return None
-    return ReviewTarget(platform, shops[0]["shop_id"], item_id, request_item == item_id)
+    return ReviewTarget(platform, shop_id, item_id, bool(request_shop and request_item))
 
 
 def reconcile_review_identity(review: dict[str, Any], previous: sqlite3.Row | None) -> bool:
@@ -114,7 +84,7 @@ def reconcile_review_identity(review: dict[str, Any], previous: sqlite3.Row | No
         return True
     for field in ("item_id", "shop_id"):
         old, new = previous[field], review[field]
-        placeholder = "shein" if field == "shop_id" and review["platform"] == "shein" else ""
+        placeholder = ""
         if old and old != placeholder and new and new != placeholder and old != new:
             return False
         if not new or new == placeholder:

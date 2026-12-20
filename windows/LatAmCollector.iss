@@ -1,5 +1,5 @@
 ﻿#ifndef AppVersion
-  #define AppVersion "0.10.38"
+  #define AppVersion "0.10.40"
 #endif
 #define ProductName "Leida"
 
@@ -86,6 +86,12 @@ Source: "chrome_extension\*"; DestDir: "{app}\chrome_extension"; Flags: ignoreve
 Source: "build\review_models\*"; DestDir: "{app}\review_models"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "windows\Windows-Guide.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+
+[InstallDelete]
+Type: files; Name: "{app}\chrome_extension\amazon_market.js"
+Type: files; Name: "{app}\chrome_extension\amazon_queue.js"
+Type: files; Name: "{app}\chrome_extension\amazon_reader.js"
+Type: files; Name: "{app}\chrome_extension\queue_keywords.js"
 
 [Icons]
 Name: "{userdesktop}\{#ProductName}"; Filename: "{app}\LatAmCollector.exe"; WorkingDir: "{app}"

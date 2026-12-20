@@ -16,7 +16,7 @@ test("Review automation recognizes product links and keeps its commands on their
   assert.ok(!core.sameProduct("https://shopee.com.br/product/20/441", product));
   assert.equal(core.productPage("https://shopee.com.br.example.com/product/12/441"), null);
   assert.equal(core.productPage("http://shopee.com.br/product/12/441"), null);
-  assert.ok(core.sameProduct("https://br.shein.com/Bolsa-p-441.html", { platform: "shein", item_id: "441" }));
+  assert.equal(core.productPage("https://br.shein.com/Bolsa-p-441.html"), null);
   assert.ok(!core.reviewListResponse("https://br.shein.com/api/comment/abccommentimages/query"));
   assert.ok(core.reviewListResponse("https://shopee.com.br/api/v2/item/get_ratings?shopid=12&itemid=441"));
 });

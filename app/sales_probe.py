@@ -43,6 +43,9 @@ def inspect_sales(payload):
     return dict(fields=fields, dated_candidates=sorted(dated), limited=budget<=0)
 
 
-def record(path, payload):
-    if re.fullmatch(r"/api/v\d+/(?:pdp/get_pc|item/get|search/search_items|recommend/recommend_v\d+)/?", path):
-        recent.appendleft(dict(at=datetime.now(timezone.utc).isoformat(), path=path, **inspect_sales(payload)))
+def record(path, payload, counts=None, products=0):
+    if path in {"/__latam_collector_dom__/listing", "/__latam_collector_dom__/products"} or re.fullmatch(
+        r"/api/v\d+/(?:pdp/get_pc|item/get|search/search_items|recommend/recommend_v\d+)/?", path
+    ):
+        recent.appendleft(dict(at=datetime.now(timezone.utc).isoformat(), path=path, counts=counts,
+                              products=products, **inspect_sales(payload)))

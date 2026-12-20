@@ -78,7 +78,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const auto = sender.tab?.id && sender.tab.id === await recheck.worker();
       const response = await fetch(API_URL, {
         method: "POST",
-        signal: message.data?.source_url?.endsWith("/__leida__/amazon/public") ? AbortSignal.timeout(20000) : undefined,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...message.data, recheck: Boolean(auto), refresh_products: !auto && await refreshProducts(message.data, sender) })
       });
