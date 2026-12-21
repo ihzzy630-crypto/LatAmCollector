@@ -254,6 +254,7 @@ document.getElementById("queue").addEventListener("click", async () => {
 });
 document.getElementById("shopee-home").addEventListener("click", () => chrome.tabs.create({ url: SHOPEE_HOME }));
 document.getElementById("dashboard").addEventListener("click", () => chrome.tabs.create({ url: LOCAL_URL + "/?page=products" }));
+document.getElementById("arrival").addEventListener("click", () => chrome.tabs.create({ url: LOCAL_URL + "/?page=arrival" }));
 
 async function refreshLoop() {
   try {

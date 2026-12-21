@@ -1,4 +1,6 @@
-Leida 助手 v0.10.47 · Shopee 巴西站
+Leida 助手 v0.10.48 · Shopee 巴西站
+
+点击「到货选品」测算家用品。收藏对标链接后，按需开启 Shopee 自动复查。复查优先处理收藏，还会继续轮查商品库。请保持 Chrome 和 Leida 运行。
 
 安装：在 Chrome 打开 chrome://extensions，开启开发者模式，加载安装目录下的 chrome_extension 文件夹。升级时在该页面点击「重新加载」，随后刷新 Shopee 页面。
 

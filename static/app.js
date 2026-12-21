@@ -13,6 +13,8 @@ const priceDateTime = new Intl.DateTimeFormat("zh-CN", {
 const escapeCharacters = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 const escapeHtml = value => String(value ?? "").replace(/[&<>"']/g, char => escapeCharacters[char]);
 const titles = {
+  arrival: "到货选品 · 家用",
+  apparel: "服装分析 · 单件低于 R$40",
   profit: "利润核算", batch: "批量采集", dashboard: "经营概览", products: "选品雷达", reviews: "评论洞察", data: "数据管理"
 };
 const categorySource = { platform: "平台品类", title: "按商品标题分类", legacy: "历史品类", manual: "手动分类", unknown: "待整理" };
@@ -1287,7 +1289,7 @@ async function showReviews() {
   loadReviewProduct();
   loadReviews(reviews.page);
   try {
-    if (!reviewTools) ({ reviewTools } = await import("./review_tools.js?v=0.10.47"));
+    if (!reviewTools) ({ reviewTools } = await import("./review_tools.js?v=0.10.48"));
     if (currentPage === "reviews" && id === reviews.scope) reviewTools.show(id);
   } catch {
     byId("review-translation-status").textContent = "评论工具加载失败，请刷新页面";
@@ -1295,20 +1297,46 @@ async function showReviews() {
   }
 }
 
-let profitProduct;
+let profitProduct, profitView, profitKind="shopee";
 document.querySelectorAll("[data-profit-tab]").forEach(button => {
   button.addEventListener("click", () => {
-    const active = button.dataset.profitTab;
+    const active = profitKind = button.dataset.profitTab;
     for (const tab of document.querySelectorAll("[data-profit-tab]")) {
       tab.setAttribute("aria-pressed", String(tab === button));
-      byId("profit-" + tab.dataset.profitTab).hidden = tab.dataset.profitTab !== active;
     }
+    byId("profit-legacy").hidden=active!=="legacy";
+    byId("profit-mercadolivre").hidden=active!=="mercadolivre";
+    byId("profit-dual").hidden=!["tk","shopee"].includes(active);
+    if (active==="legacy") import("./profit.js?v=0.10.48").then(m=>m.mount(byId("profit-legacy")));
+    else if (active!=="mercadolivre") profitView?.select(active);
   });
 });
 const pageLoaders = {
+  arrival: async (refresh = false) => {
+    const root = byId("arrival");
+    try {
+      const { mount } = await import("./arrival.js?v=0.10.48");
+      if (currentPage === "arrival") await mount(root, { api, jsonOptions, escapeHtml, productImage,
+        observeImages, showSalesHistory, showPriceHistory, toast }, refresh);
+    } catch (error) {
+      root.innerHTML = emptyState("到货选品暂时无法打开", error.message, '<a href="?page=products" data-route>返回选品雷达</a>');
+    }
+  },
+  apparel: async (refresh = false) => {
+    const root = byId("apparel");
+    try {
+      const { mount } = await import("./apparel.js?v=0.10.48");
+      if (currentPage === "apparel") await mount(root, { api, jsonOptions, escapeHtml, number, money,
+        productImage, observeImages, showSalesHistory, showPriceHistory, toast, navigate }, refresh);
+    } catch (error) {
+      root.innerHTML = emptyState("服装分析暂时无法打开", error.message, '<a href="?page=products" data-route>返回选品雷达</a>');
+    }
+  },
   profit: async () => {
-    const { mount } = await import("./profit.js?v=0.10.47");
-    mount(byId("profit-tk"), profitProduct);
+    const { mount } = await import("./dual_profit.js?v=0.10.48");
+    profitView ??= mount(byId("profit-dual"));
+    if (profitProduct) profitView.product(profitProduct);
+    if (["tk","shopee"].includes(profitKind)) profitView.select(profitKind);
     profitProduct = null;
   },
   dashboard: () => Promise.all([loadStats(), loadAnalytics()]),
@@ -1363,12 +1391,12 @@ function renderRoute({ focus = false } = {}) {
   }
   document.querySelectorAll(".page").forEach(section => { section.hidden = section.id !== currentPage; });
   document.querySelectorAll(".navigation [data-page]").forEach(link => {
-    if (link.dataset.page === currentPage) link.setAttribute("aria-current", "page");
+    if (link.dataset.page === (["apparel", "arrival"].includes(currentPage) ? "products" : currentPage)) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   });
   const title = byId("page-title");
   title.textContent = titles[currentPage];
-  const ownSearch = currentPage === "batch" || currentPage === "products" || currentPage === "reviews";
+  const ownSearch = ["batch", "products", "reviews", "apparel", "arrival"].includes(currentPage);
   byId("page-header").classList.toggle("visually-hidden", ownSearch);
   byId("workspace-search").hidden = ownSearch;
   document.title = titles[currentPage] + " · Leida";
@@ -1456,7 +1484,7 @@ document.addEventListener("click", event => {
   if (!product) return;
   if (fromDetails) quickDetails.close();
   if (productAction === "favorite") toggleFavorite(button, product);
-  else if (productAction === "profit") { profitProduct = product; document.querySelector('[data-profit-tab="tk"]').click(); navigate("?page=profit"); }
+  else if (productAction === "profit") { profitProduct = product; document.querySelector('[data-profit-tab="shopee"]').click(); navigate("?page=profit"); }
   else if (productAction === "sales") showSalesHistory(product);
   else if (productAction === "price") showPriceHistory(product);
   else if (productAction === "details") showProductQuickDetails(product);
@@ -1475,16 +1503,17 @@ byId("workspace-search").addEventListener("submit", event => {
 document.addEventListener("keydown", event => {
   if (event.key.toLowerCase() === "k" && (event.ctrlKey || event.metaKey) && !document.querySelector("dialog[open]")) {
     event.preventDefault();
-    const field = currentPage === "products" ? byId("q") :
+    if (currentPage === "arrival" && byId("arr-library")?.hidden) byId("arrival").querySelector(".arr-tabs [data-tab='library']")?.click();
+    const field = currentPage === "arrival" ? byId("arr-query") : currentPage === "apparel" ? byId("apparel-search") : currentPage === "products" ? byId("q") :
       currentPage === "reviews" ? byId(reviews.scope ? "review-q" : "review-product-query") : byId("workspace-query");
-    field.focus();
-    field.select();
+    field?.focus();
+    field?.select();
   }
 });
 byId("refresh-page").addEventListener("click", () => {
   loadService();
   if (currentPage === "products") locationsRequest = null;
-  pageLoaders[currentPage]?.();
+  pageLoaders[currentPage]?.(["arrival", "apparel"].includes(currentPage) ? true : undefined);
 });
 byId("product-filter").addEventListener("submit", event => {
   event.preventDefault();

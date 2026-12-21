@@ -110,6 +110,7 @@ export function mount(root, product) {
       const response = await fetch("/api/profit/preview",{method:"POST", body:file.files[0]});
       const data = await response.json();
       if (!response.ok) throw Error(data.detail);
+      if (data[0]?.kind==="dual") throw Error("双平台表请在 Shopee 或 TK 栏导入。");
       rows = data;
       sku.replaceChildren(new Option("选择 SKU","-1"),...rows.map((r,i)=>new Option(r.label,i)));
       sku.disabled = false;

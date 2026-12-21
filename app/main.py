@@ -13,14 +13,14 @@ import sys
 import threading
 import time
 import webbrowser
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from http.client import HTTPConnection, HTTPException as HTTPClientError
 from pathlib import Path
 from typing import Annotated, Any
 from urllib.parse import urlparse
 
 import uvicorn
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -44,7 +44,7 @@ from .review_capture import reconcile_review_identity, review_target
 PLATFORM_HOST = "127.0.0.1"
 PLATFORM_PORT = 8765
 PLATFORM_URL = f"http://{PLATFORM_HOST}:{PLATFORM_PORT}"
-APP_VERSION = "0.10.47"
+APP_VERSION = "0.10.48"
 
 
 def resource_path(relative: str) -> Path:
@@ -146,6 +146,47 @@ def stats():
         "qualified": qualified,
         "favorites": favorites,
     }
+
+
+@app.get("/api/radar/arrival/revision")
+def arrival_version():
+    from . import arrival
+    return {"revision": arrival.token(arrival.revision())}
+
+
+@app.get("/api/radar/arrival")
+def arrival_report(month: str, refresh: bool = False, group: str = Query("", max_length=60),
+                   band: int = Query(-1, ge=-1, le=5), shop: str = Query("", max_length=30),
+                   page: int = Query(1, ge=1), q: str = Query("", max_length=80),
+                   item: str = Query("", max_length=30), home: bool = False):
+    from . import arrival
+    try:
+        target = date.fromisoformat(month + "-01")
+        if str(target)[:7] != month or not 2000 <= target.year <= 2100:
+            raise ValueError
+    except ValueError:
+        raise HTTPException(422, "请选择有效的到港月份") from None
+    if (group and (shop or band < 0)) or (shop and not shop.isdigit()):
+        raise HTTPException(422, "请选择细类与价格带或店铺")
+    if item:
+        if not item.isdigit() or not shop:
+            raise HTTPException(422, "请填写商品和店铺编号")
+        ref = arrival.reference(shop, item, target)
+        if ref is None:
+            raise HTTPException(404, "本机未采集该商品，先用助手打开商品页再刷新")
+        return ref
+    return arrival.report(target, refresh, group, band, shop, page, q, home)
+
+
+@app.get("/api/radar/apparel")
+def apparel_report(group: str = "", band: int = -1, q: str = Query("", max_length=80),
+                   order: str = "units", page: int = Query(1, ge=1), refresh: bool = False):
+    from . import apparel
+    if (group and group not in apparel.GROUPS) or band not in range(-1, len(apparel.BANDS)-1):
+        raise HTTPException(422, "请选择有效的服装品类和价格带")
+    if order not in ("units", "daily", "gain"):
+        raise HTTPException(422, "请选择有效的排序")
+    return apparel.report(group, band, q, order, page, refresh)
 
 
 def product_query(params: dict[str, Any]) -> tuple[str, list[Any]]:
@@ -1037,7 +1078,7 @@ async def preview_costs(request: Request):
     try:
         return await run_in_threadpool(read_costs, data)
     except Exception as exc:
-        raise HTTPException(400, "请按保本模板保留列顺序，并在 Excel 中重算保存后导入") from exc
+        raise HTTPException(400, "请保留双平台核算表或旧保本模板的列顺序，在 Excel 中重算保存后导入") from exc
 
 
 @app.post("/api/import/json")
@@ -1216,11 +1257,11 @@ def export_xlsx(kind: str):
 def system_info():
     return {
         "version": APP_VERSION,
-        "build": "shopee-lean",
+        "build": "shopee-arrival",
         "database": str(DB_PATH),
         "extension_dir": str((Path(sys.executable).parent if getattr(sys, "frozen", False) else resource_path("")) / "chrome_extension"),
         "connectors": {"shopee": "Chrome 助手采集", "mercadolivre": "利润模板待补充"},
-        "features": ["Shopee 列表批量采集", "销量与价格历史", "收藏商品评论", "TK 利润核算", "导入导出与日志"],
+        "features": ["家用到货选品与全店压力测试", "单包保本与费用分摊", "Shopee 列表批量采集", "销量与价格历史", "收藏商品评论", "Shopee 与 TK 利润核算", "导入导出与日志"],
     }
 
 

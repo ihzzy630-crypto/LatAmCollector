@@ -90,7 +90,15 @@ try {
     foreach ($id in @('workspace-search', 'discovery-description', 'collection-status', 'product-filter-summary', 'review-translate', 'review-translation-progress', 'review-keywords')) {
         if ($dashboardResponse.Content -notlike ('*id="' + $id + '"*')) { throw "The workbench is missing $id." }
     }
-    foreach ($asset in @('app.css', 'app.js', 'review_tools.js')) {
+    $apparel = Invoke-RestMethod -Uri "$url/api/radar/apparel" -TimeoutSec 10
+    if ($apparel.summary.count -ne 0 -or $apparel.trend.benchmark.Count -ne 12) {
+        throw 'The empty apparel report did not include the independent 12-month benchmark.'
+    }
+    $arrival = Invoke-RestMethod -Uri "$url/api/radar/arrival?month=2027-03" -TimeoutSec 10
+    if ($arrival.info.ready -ne 0 -or $arrival.months[1] -ne '2027-04') {
+        throw 'Expected a two-month empty arrival report.'
+    }
+    foreach ($asset in @('arrival.css', 'arrival.js', 'arrival_model.js', 'platform_costs.js', 'dual_profit.js', 'profit.js', 'app.css', 'app.js', 'review_tools.js', 'apparel.css', 'apparel.js')) {
         $response = Invoke-WebRequest -Uri "$url/static/$asset" -UseBasicParsing -TimeoutSec 5
         if ($response.StatusCode -ne 200 -or $response.RawContentLength -lt 100) {
             throw "The installed app could not serve $asset."

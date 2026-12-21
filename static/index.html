@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Leida</title>
-  <link rel="stylesheet" href="/static/app.css?v=0.10.47">
-  <script src="/static/app.js?v=0.10.47" defer></script>
+  <link rel="stylesheet" href="/static/app.css?v=0.10.48">
+  <script src="/static/app.js?v=0.10.48" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">跳到内容</a>
@@ -78,11 +78,14 @@
       </section>
     </section>
 
+    <section id="arrival" class="page" aria-labelledby="page-title" hidden></section>
+    <section id="apparel" class="page" aria-labelledby="page-title" hidden></section>
     <section id="products" class="page" aria-labelledby="page-title" hidden>
       <form id="product-filter" class="panel filter-panel radar-filter" aria-label="筛选商品">
         <div class="discovery-panel">
           <nav class="discovery-nav" aria-label="商品库视图">
             <a href="?page=products" data-route data-discovery aria-current="page">常用筛选</a>
+            <a href="?page=arrival" data-route class="apparel-link">到货选品 · 家用</a>
 
             <a href="?page=products&amp;discovery=all" data-route data-discovery="all">全部商品</a>
             <a href="?page=products&amp;discovery=recent" data-route data-discovery="recent">近 7 天新入库</a>
@@ -182,12 +185,13 @@
 
     <section id="profit" class="page" aria-label="利润核算" hidden>
       <nav class="panel profit-tabs" aria-label="核算平台">
-        <button type="button" data-profit-tab="tk" aria-pressed="true">TK</button>
-        <button type="button" data-profit-tab="shopee" aria-pressed="false">Shopee</button>
+        <button type="button" data-profit-tab="shopee" aria-pressed="true">Shopee</button>
+        <button type="button" data-profit-tab="tk" aria-pressed="false">TK</button>
         <button type="button" data-profit-tab="mercadolivre" aria-pressed="false">美客多</button>
+        <button type="button" data-profit-tab="legacy" aria-pressed="false">旧版 TK</button>
       </nav>
-      <div id="profit-tk"></div>
-      <div id="profit-shopee" class="panel panel-body" hidden>待提供完整核算模板。</div>
+      <div id="profit-dual"></div>
+      <div id="profit-legacy" hidden></div>
       <div id="profit-mercadolivre" class="panel panel-body" hidden>待提供完整核算模板。</div>
     </section>
     <section id="batch" class="page" aria-label="批量采集" hidden>
