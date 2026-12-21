@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Leida</title>
-  <link rel="stylesheet" href="/static/app.css?v=0.10.40">
-  <script src="/static/app.js?v=0.10.40" defer></script>
+  <link rel="stylesheet" href="/static/app.css?v=0.10.47">
+  <script src="/static/app.js?v=0.10.47" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">跳到内容</a>
@@ -203,13 +203,13 @@
     <section id="reviews" class="page" aria-labelledby="page-title" hidden>
       <section id="review-picker" aria-labelledby="review-picker-title" hidden>
         <div class="results-toolbar">
-          <h2 id="review-picker-title">我的收藏 · 选择商品查看评论</h2>
+          <h2 id="review-picker-title">我的收藏 <span class="muted small" id="review-count-label"></span></h2>
           <form id="review-product-search" class="workspace-search" role="search">
             <input id="review-product-query" type="search" aria-label="商品或店铺" placeholder="搜索商品或店铺">
             <button class="btn" type="submit">搜索</button>
           </form>
         </div>
-        <div id="review-product-results" class="product-grid review-product-grid"></div>
+        <div id="review-product-results" class="panel table-wrap"></div>
         <nav id="review-product-pages" class="pager" aria-label="商品分页" hidden>
           <button id="review-product-prev" class="btn secondary" type="button">上一页</button>
           <span id="review-product-page" class="muted small"></span>

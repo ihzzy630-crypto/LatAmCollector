@@ -36,9 +36,29 @@
     for (const address of [tab?.url, tab?.pendingUrl]) {
       const path = publicShopeeUrl(address)?.pathname;
       if (path && /^\/(?:risk\/)?(?:captcha|verify|verification|challenge)(?:\/|$)/i.test(path)) {
-        throw new QueuePause("Shopee 已跳转到验证页。请点「查看采集页」，按平台提示处理，回到当前列表后再继续。", true);
+        const reason = address === tab.url ? "采集页正在验证" : "检测到验证跳转，尚未确认页面结果";
+        throw new QueuePause("Shopee " + reason + "。请查看采集页并按平台提示处理。", true);
       }
     }
+  }
+
+  function emptyReason(status) {
+    return status.brokenTitle ? "Shopee 列表标题未加载完整，页面显示无结果" : "Shopee 页面显示无结果，尚未确认商品数";
+  }
+
+  function pausedHint(tab, entry, snapshot) {
+    if (!tab) return "采集页已关闭或助手已重载。请点「返回当前入口」重新打开。";
+    try { checkVerification(tab); } catch (error) { return error.message; }
+    const status = snapshot?.status;
+    if (status?.status === "blocked" && !status.checkpointOnly) return status.message;
+    if (tab.pendingUrl || tab.status === "loading") return "采集页加载中，队列保持暂停。";
+    const key = listingEntry(entry.url)?.key;
+    if (!key || listingEntry(tab.url)?.key !== key) return "采集页已切换，请返回当前入口。";
+    if (snapshot?.key !== key || !status) return "已回到当前列表，助手未响应，请刷新采集页。";
+    if (status.empty) return emptyReason(status) + "。请核对采集页后继续。";
+    if (status.status === "blocked") return status.message;
+    if (snapshot.receipt?.count || status.total > 0) return "已回到当前列表并识别到商品，点击「继续采集」。";
+    return "已回到当前入口，尚未识别到商品。请检查列表是否加载完成。";
   }
 
   function cleanLabel(text) {
@@ -330,9 +350,14 @@
     let current = null;
     state.status = "running";
     try {
-      let pending = 0;
-      entries: // Entries discovered during browsing can be appended to this same array.
-      for (const item of state.entries) {
+      let pending = 0, consecutiveEmpty = 0;
+      // Resume the paused worker first, then include deferred and newly discovered entries.
+      const resume = state.entries.find(item => item.key === state.currentKey && item.status === "paused");
+      function* ordered() {
+        if (resume) yield resume;
+        for (const entry of state.entries) if (entry !== resume) yield entry;
+      }
+      entries: for (const item of ordered()) {
         if (item.status === "done") continue;
         signal.throwIfAborted();
         current = item;
@@ -352,6 +377,9 @@
           signal.throwIfAborted();
           state.needsReview = false;
           if (page.incomplete) {
+            if (++consecutiveEmpty >= 2) {
+              throw new QueuePause(page.incomplete + "。连续两个入口异常，已暂停，未确认的入口保留待补采。", true);
+            }
             item.status = "queued";
             item.message = page.incomplete;
             state.currentKey = "";
@@ -360,6 +388,7 @@
             await io.save();
             continue entries;
           }
+          consecutiveEmpty = 0;
           if (!page.count) {
             item.message = "此列表没有商品";
             break;
@@ -397,7 +426,7 @@
       }
       signal.throwIfAborted();
       state.status = pending ? "paused" : "done";
-      state.message = pending ? `其余任务已处理，${pending} 个榜单未加载完整，点击继续补采。` : "队列已完成";
+      state.message = pending ? `其余任务已处理，${pending} 个入口未确认结果，点击继续补采。` : "队列已完成";
     } catch (error) {
       state.status = "paused";
       state.needsReview ||= error.needsReview === true;
@@ -413,7 +442,7 @@
   }
 
   globalThis.LatAmQueue = {
-    HOME, CURRENT_TASK_PREFIX, REFRESH_TARGET_KEY, CARD_SOURCE, publicShopeeUrl, checkVerification, listingEntry, keywordEntry, discoveryEntries,
+    HOME, CURRENT_TASK_PREFIX, REFRESH_TARGET_KEY, CARD_SOURCE, publicShopeeUrl, checkVerification, emptyReason, pausedHint, listingEntry, keywordEntry, discoveryEntries,
     queuedEntry, completeSorts, currentListingTask, listingReceipt, listingCards, listingPagination, QueuePause, stopQueue, runQueue
   };
 })();

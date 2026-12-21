@@ -69,6 +69,37 @@ class ProductImageTests(unittest.TestCase):
         self.assertNotEqual(renewed.headers["etag"], etag)
         self.assertEqual(self.download.call_count, 2)
 
+    def test_previews_are_optional_bounded_and_cache_only(self):
+        import base64
+        rows = [{"image_url":self.url}] + [{"image_url":self.url + "-missing"} for _ in range(19)] + [{"image_url":self.url}]
+        image_cache.attach_previews(rows)
+        self.download.assert_not_called()
+        data = image_cache.thumbnail(self.url, 160)
+        image_cache.attach_previews(rows)
+        self.assertEqual(base64.b64decode(rows[0]["preview"]), data)
+        self.assertNotIn("preview", rows[-1])
+        self.assertNotIn("preview", rows[1])
+        self.download.assert_called_once()
+        url = "/api/products?compact=true&include_facets=false"
+        self.assertNotIn("preview", self.client.get(url).json()["items"][0])
+        self.assertIn("preview", self.client.get(url + "&previews=true").json()["items"][0])
+
+    def test_small_images_hit_memory_without_file_access(self):
+        expected = image_cache.thumbnail(self.url, 160)
+        with patch.object(Path, "read_bytes", side_effect=AssertionError("disk read")):
+            self.assertEqual(image_cache.thumbnail(self.url, 160), expected)
+        self.download.assert_called_once()
+
+    def test_listed_url_requires_exact_product_and_version(self):
+        image_cache.remember_images([{"id": 1, "image_url": self.url}])
+        with patch("app.main.connect", side_effect=AssertionError("database access")):
+            response = self.client.get("/api/products/1/image", params={"size":160,"v":self.url})
+            self.assertEqual(response.status_code, 200)
+        self.assertIsNone(image_cache.listed_url(2, self.url))
+        self.assertIsNone(image_cache.listed_url(1, self.url + "-fake"))
+        image_cache.remember_images([{"id": 1, "image_url": self.url + "-new"}])
+        self.assertIsNone(image_cache.listed_url(1, self.url))
+
     def test_warm_image_does_not_queue_behind_a_downloader(self):
         expected = image_cache.thumbnail(self.url, 480)
         with patch.object(image_cache, "_locks", []):
@@ -86,9 +117,9 @@ class ProductImageTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/products/1/image?size=9000").status_code, 422)
 
     def test_only_public_product_cdn_addresses_are_fetched(self):
-        for url in ("https://127.0.0.1/image", "http://down-br.img.susercontent.com/file/x",
+        for url in ("https://img.ltwebstatic.com/example.jpg", "https://m.media-amazon.com/image", "https://127.0.0.1/image", "http://down-br.img.susercontent.com/file/x",
                     "https://susercontent.com.evil.example/image", "https://user:password@susercontent.com/image"):
             with self.subTest(url=url):
                 self.assertFalse(image_cache.supported_url(url))
-        for url in (self.url, "https://img.ltwebstatic.com/example.jpg"):
+        for url in (self.url, "https://img.shopeemobile.com/example.jpg"):
             self.assertTrue(image_cache.supported_url(url))

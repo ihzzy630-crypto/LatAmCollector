@@ -44,7 +44,7 @@ from .review_capture import reconcile_review_identity, review_target
 PLATFORM_HOST = "127.0.0.1"
 PLATFORM_PORT = 8765
 PLATFORM_URL = f"http://{PLATFORM_HOST}:{PLATFORM_PORT}"
-APP_VERSION = "0.10.40"
+APP_VERSION = "0.10.47"
 
 
 def resource_path(relative: str) -> Path:
@@ -350,6 +350,7 @@ def products(
     page: int = 1,
     page_size: int = 50,
     compact: bool = False,
+    previews: bool = False,
     include_facets: bool = True,
     include_collection_paths: bool = True,
     facets_only: bool = False,
@@ -388,6 +389,14 @@ def products(
         "price_changed": "price_changed_at",
     }
     direction = "ASC" if sort_dir.lower() == "asc" else "DESC"
+    # Pin a covering index only when all predicates fit. Advanced filters
+    # retain their own plans (notably the partial index on favorites).
+    simple_search = "(title LIKE ?" in where and discovery in ("", "all") and not any((
+        years, year, months, listing_periods, min_growth, min_rating, min_reviews,
+        sales_quality, favorite, image_state, collection_status, collection_parent, location,
+        sales_metric == "historical",
+    ))
+    scan = "products INDEXED BY idx_products_search" if simple_search else catalog
     facets = {}
     paths = None
     with connect() as db:
@@ -396,7 +405,7 @@ def products(
             if include_collection_paths:
                 paths = collection_facets(db, catalog, collection_where, collection_values)
             facets = {
-                "category_groups": CATEGORY_GROUPS, "category_counts": category_counts(db, facet_where, facet_values, catalog),
+                "category_groups": CATEGORY_GROUPS, "category_counts": category_counts(db, facet_where, facet_values, scan),
             }
             if include_listing_months:
                 listings = db.execute(
@@ -409,7 +418,7 @@ def products(
                 facets["collection_paths"] = paths
             if facets_only:
                 return facets
-        total = db.execute(f"SELECT COUNT(*) FROM {catalog} WHERE {where}", values).fetchone()[0]
+        total = db.execute(f"SELECT COUNT(*) FROM {scan} WHERE {where}", values).fetchone()[0]
         page = min(page, max(1, (total + page_size - 1) // page_size))
         if sort_by == "opportunity":
             db.create_function("product_score", 5, product_score)
@@ -421,15 +430,24 @@ def products(
                 order_column = sort_columns.get(sort_by, "monthly_sold")
                 order = f"{order_column} {direction}"
             order += ", id DESC"
-        rows = db.execute(
-            f"SELECT {columns} FROM {catalog} WHERE {where} ORDER BY {order} LIMIT ? OFFSET ?",
-            values + [page_size, (page - 1) * page_size],
-        ).fetchall()
+        page_args = values + [page_size, (page - 1) * page_size]
+        if simple_search and sort_by in ("monthly_sold", "price"):
+            # Only fetch the selected page from the wide table. IN does not
+            # preserve the inner order, so repeat the deterministic sort.
+            sql = f"""SELECT {columns} FROM products WHERE id IN (
+                      SELECT id FROM {scan} WHERE {where} ORDER BY {order} LIMIT ? OFFSET ?
+                      ) ORDER BY {order}"""
+        else:
+            sql = f"SELECT {columns} FROM {catalog} WHERE {where} ORDER BY {order} LIMIT ? OFFSET ?"
+        rows = db.execute(sql, page_args).fetchall() if total else []
         items = [enrich_product(dict(row)) for row in rows]
+        image_cache.remember_images(items)
         if include_collection_paths:
             attach_collection_paths(db, items, collection_parent, collection_child, paths)
         if not compact:
             attach_product_trends(db, items)
+    if previews and compact:
+        image_cache.attach_previews(items)
     return {"total": total, "page": page, "page_size": page_size, "items": items, **facets}
 
 
@@ -480,11 +498,13 @@ def product_detail(product_id: int):
 def product_thumbnail(product_id: int, request: Request, size: int = 480):
     if size not in (160, 224, 320, 480):
         raise HTTPException(422, "Unsupported thumbnail size")
-    with connect() as db:
-        row = db.execute("SELECT image_url FROM products WHERE id=? AND platform='shopee'", (product_id,)).fetchone()
-    if row is None or not row[0]:
-        raise HTTPException(404, "商品图片不存在")
-    url = row[0]
+    url = image_cache.listed_url(product_id, request.query_params.get("v"))
+    if not url:
+        with connect() as db:
+            row = db.execute("SELECT image_url FROM products WHERE id=? AND platform='shopee'", (product_id,)).fetchone()
+        if row is None or not row[0]:
+            raise HTTPException(404, "商品图片不存在")
+        url = row[0]
     if not image_cache.supported_url(url):
         if urlparse(url).scheme not in ("https", "http"):
             raise HTTPException(404, "商品图片不可用")
@@ -675,7 +695,11 @@ def review_products(page: int = 1, q: str = ""):
         page = max(1, min(page, pages))
         offset = (page - 1) * page_size
         items = db.execute(
-            f"""SELECT p.id, p.title, p.platform, p.image_url,
+            f"""SELECT p.id, p.title, p.platform, p.image_url, p.shop_name, p.price,
+                       p.monthly_sold, p.monthly_sold_text, p.monthly_sold_estimated,
+                       CASE WHEN p.monthly_sold_estimated THEN '估算'
+                            WHEN p.monthly_sold>0 OR p.monthly_sold_text='0' THEN '精确'
+                            ELSE '未知' END AS monthly_sold_quality,
                        (SELECT COUNT(*) FROM reviews r WHERE r.platform='shopee'
                         AND r.shop_id=p.shop_id AND r.item_id=p.item_id) AS local_review_count
                 FROM products p INDEXED BY idx_products_favorites {where}

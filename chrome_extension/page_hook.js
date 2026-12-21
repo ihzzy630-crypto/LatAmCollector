@@ -88,6 +88,9 @@
     if (status === 401) return "返回 HTTP 401（需要登录）";
     if (status === 403) return "返回 HTTP 403（拒绝访问）";
     if (status === 429) return "返回 HTTP 429（请求过多）";
+    if (status >= 500 && status < 600 && isShopeeSearchUrl(requestUrl)) {
+      return "商品列表服务异常（HTTP " + status + "）";
+    }
     if (finalUrl && platformFromUrl(finalUrl) === "shopee") {
       return shopeePageIssue("", new URL(finalUrl, location.href).pathname);
     }
@@ -450,11 +453,17 @@
     try {
       const command = JSON.parse(event.detail || "{}");
       if (command.action === "status") {
+        const text = (document.body?.innerText || "").slice(0, 24000);
         if (!shopeeBlocked && platformFromUrl(location.href) === "shopee") {
-          const issue = currentShopeeIssue();
+          const issue = shopeePageIssue(text, location.pathname);
           if (issue) stopShopee(issue);
         }
-        dispatchBulkStatus({ ...shopeeStatusForTab(), snapshot: true });
+        const status = shopeeStatusForTab();
+        // Reuse the text read for verification. A blank page is not an empty list.
+        const empty = /(?:^|\n)\s*(?:no results found|nenhum resultado encontrado|não encontramos resultados|未找到结果|没有找到结果)[.!]?\s*(?:\n|$)/iu.test(text);
+        const brokenTitle = /\{\{\s*(?:sub)?category\s*\}\}/i.test(document.title || "");
+        dispatchBulkStatus({ ...status, snapshot: true, empty, brokenTitle,
+          checkpointOnly: !shopeeBlocked && status.status === "blocked" && Boolean(shopeeCheckpoint) });
       } else if (command.action === "save_category" && platformFromUrl(location.href) === "shopee") {
         const issue = currentShopeeIssue();
         if (issue) stopShopee(issue);

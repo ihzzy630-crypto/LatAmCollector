@@ -45,11 +45,12 @@ def merge(db):
                "collection_status", "capture_count"}
         updates = [f"{name}=excluded.{name}" for name in columns if name not in skip]
         names = ",".join(columns)
-        db.execute(f"""INSERT INTO main.{table} ({names}) SELECT {names} FROM incoming.{table} WHERE true
+        db.execute(f"""INSERT INTO main.{table} ({names}) SELECT {names} FROM incoming.{table} WHERE platform='shopee'
             ON CONFLICT({keys}) DO UPDATE SET {','.join(updates)}
             WHERE excluded.imported_at > {table}.imported_at""")
     db.execute("""CREATE TEMP TABLE mapping AS SELECT s.id AS old_id, p.id AS new_id
-                  FROM incoming.products s JOIN main.products p USING(platform,shop_id,item_id)""")
+                  FROM incoming.products s JOIN main.products p USING(platform,shop_id,item_id)
+                  WHERE s.platform='shopee'""")
     db.execute("CREATE UNIQUE INDEX temp.mapping_old ON mapping(old_id)")
     db.execute("""UPDATE main.products AS p SET
         is_favorite=max(p.is_favorite,s.is_favorite),

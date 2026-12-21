@@ -100,7 +100,7 @@ const thumbnails = "IntersectionObserver" in window ? new IntersectionObserver(e
     target.src = target.dataset.src;
     delete target.dataset.src;
   }
-}, { rootMargin: "200px 0px" }) : null;
+}, { rootMargin: "110px 0px" }) : null;
 
 function observeImages(container) {
   if (!thumbnails) return;
@@ -110,9 +110,8 @@ function observeImages(container) {
 
 function productImage(product, classes = "", target = webUrl(product.product_url), priority = false) {
   const src = webUrl(product.image_url);
-  const thumb = classes.includes("thumb");
-  const size = thumb || window.devicePixelRatio <= 1 ? 160 : 320;
-  const thumbnail = product.id ? `/api/products/${product.id}/image?size=${size}&v=${encodeURIComponent(src)}` : src;
+  const size = 160;
+  const thumbnail = product.preview ? "data:image/webp;base64," + product.preview : product.id ? `/api/products/${product.id}/image?size=${size}&v=${encodeURIComponent(src)}` : src;
   const defer = !priority && thumbnails && !classes.includes("context-thumb");
   const image = src ? `<img ${defer ? "data-src" : "src"}="${escapeHtml(thumbnail)}" alt="" width="${size}" height="${size}"
       loading="${defer || priority ? "eager" : "lazy"}" fetchpriority="${priority ? "high" : "auto"}" decoding="async" referrerpolicy="no-referrer">` : "";
@@ -551,7 +550,7 @@ function productCard(product, index) {
   const date = product.listed_at_brazil;
   const dateText = date ? `<time datetime="${escapeHtml(date)}" title="${escapeHtml(listingLabel(product))} · 巴西利亚时间">${escapeHtml(shortDate(date))} 上架</time>` : "";
   return `<article class="panel product-card">
-    ${productImage(product, "", webUrl(product.product_url), index < 4)}
+    ${productImage(product, "", webUrl(product.product_url), index < 10)}
     <div class="card-content">
       ${productTitle(product, true)}
       <div class="card-meta">${productCategory(product)}<span class="shop-line" title="${shop}">${shop}</span></div>
@@ -696,6 +695,7 @@ async function loadProducts(page = 1, { focusFirst = false, reuseFacets = false 
     renderListingPeriods();
   }
   params.set("include_facets", "false");
+  if (products.view === "cards") params.set("previews", "true");
   try {
     const data = await api("/api/products?" + params, { signal: controller.signal });
     if (request !== products.request) return;
@@ -1056,15 +1056,16 @@ async function loadReviewPicker(page = reviewPicker.page) {
     const data = await api("/api/review-products?" + new URLSearchParams({ page, q: reviewPicker.q }), { signal: controller.signal });
     if (request !== reviewPicker.request || reviews.scope || currentPage !== "reviews") return;
     reviewPicker.page = data.page;
-    results.innerHTML = data.items.length ? data.items.map((product, index) => `
-      <a class="panel review-product-card" title="${escapeHtml(product.title)}" href="?page=reviews&product=${product.id}" data-route>
-        ${productImage(product, "", null, index < 4)}
-        <div class="card-content">
-          <strong lang="pt-BR" class="product-title">${escapeHtml(product.title)}</strong>
-          <span class="card-meta">${platformTag(product.platform)}<span>${number(product.local_review_count)} 条评论</span></span>
-        </div>
-      </a>`).join("") : '<p class="muted">没有找到收藏商品。请先在选品雷达收藏需要查看评论的商品。</p>';
-    observeImages(results);
+    byId("review-count-label").textContent = number(data.total) + " 件";
+    results.innerHTML = data.items.length ? `<table class="saved-products">
+      <thead><tr><th>商品</th><th>店铺</th><th>售价</th><th>月销量</th><th>本地评论</th><th>操作</th></tr></thead>
+      <tbody>${data.items.map(p => `<tr>
+        <td><a href="?page=reviews&product=${p.id}" data-route>${escapeHtml(p.title || "未命名商品")}</a></td>
+        <td>${escapeHtml(p.shop_name || "—")}</td><td>${p.price ? money(p.price) : "—"}</td>
+        <td>${salesMarkup(p, "monthly")}</td><td>${number(p.local_review_count)}</td>
+        <td><a class="btn soft small" href="?page=reviews&product=${p.id}" data-route>查看评论</a></td>
+      </tr>`).join("")}</tbody></table>` :
+      '<p class="empty">' + (reviewPicker.q ? "收藏中没有匹配的商品。" : '暂无收藏。<a href="?page=products" data-route>去选品雷达收藏商品</a>') + '</p>';
     pager.hidden = data.pages < 2;
     byId("review-product-page").textContent = `${data.page} / ${data.pages}`;
     byId("review-product-prev").disabled = data.page <= 1;
@@ -1109,7 +1110,7 @@ async function loadReviewProduct() {
   const productId = reviews.scope;
   if (!productId) return;
   const panel = byId("review-product");
-  const allReviews = '<a class="btn secondary small" href="?page=reviews" data-route>返回商品列表</a>';
+  const allReviews = '<a class="btn secondary small" href="?page=reviews" data-route>返回收藏列表</a>';
   panel.innerHTML = `<span class="muted">正在读取商品…</span>${allReviews}`;
   try {
     const product = await api("/api/products/" + productId);
@@ -1286,7 +1287,7 @@ async function showReviews() {
   loadReviewProduct();
   loadReviews(reviews.page);
   try {
-    if (!reviewTools) ({ reviewTools } = await import("./review_tools.js?v=0.10.40"));
+    if (!reviewTools) ({ reviewTools } = await import("./review_tools.js?v=0.10.47"));
     if (currentPage === "reviews" && id === reviews.scope) reviewTools.show(id);
   } catch {
     byId("review-translation-status").textContent = "评论工具加载失败，请刷新页面";
@@ -1306,7 +1307,7 @@ document.querySelectorAll("[data-profit-tab]").forEach(button => {
 });
 const pageLoaders = {
   profit: async () => {
-    const { mount } = await import("./profit.js?v=0.10.40");
+    const { mount } = await import("./profit.js?v=0.10.47");
     mount(byId("profit-tk"), profitProduct);
     profitProduct = null;
   },

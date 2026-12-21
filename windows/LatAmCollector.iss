@@ -1,5 +1,5 @@
 ﻿#ifndef AppVersion
-  #define AppVersion "0.10.40"
+  #define AppVersion "0.10.47"
 #endif
 #define ProductName "Leida"
 
@@ -88,6 +88,7 @@ Source: "windows\Windows-Guide.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 
 [InstallDelete]
+Type: files; Name: "{app}\chrome_extension\shein_queue.js"
 Type: files; Name: "{app}\chrome_extension\amazon_market.js"
 Type: files; Name: "{app}\chrome_extension\amazon_queue.js"
 Type: files; Name: "{app}\chrome_extension\amazon_reader.js"

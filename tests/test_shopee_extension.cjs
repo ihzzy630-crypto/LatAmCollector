@@ -91,7 +91,7 @@ function createTab({ url = new URL("search?keyword=test", home).href, text = "",
     return reply;
   }
   return {
-    url, requests, responses, captured, storage, message,
+    document, url, requests, responses, captured, storage, message,
     status: () => message({ type: "LATAM_GET_SHOPEE_STATUS" }).status,
     start: () => message({ type: "LATAM_BULK_COMMAND", command: { action: "start" } }),
     saveCategory: () => message({ type: "LATAM_BULK_COMMAND", command: { action: "save_category" } }),
@@ -402,3 +402,25 @@ if (process.env.LATAM_SHOPEE_POPULAR_FIXTURE) {
     assert.equal(tab.status().status, "done");
   });
 }
+
+test("Queue detects visible empty lists and unreplaced Shopee category placeholders", async () => {
+  const tab = createTab({ url: categoryUrl, text: "Mattresses\nNo results found" });
+  tab.document.title = "Buy {{subcategory}} Online - {{category}} Deals";
+  const snapshot = () => tab.message({type:"LATAM_QUEUE_STATUS"}).status;
+  assert.equal(snapshot().empty, true);
+  assert.equal(snapshot().brokenTitle, true);
+  tab.document.body.innerText = "Nenhum resultado encontrado.";
+  assert.equal(snapshot().empty, true);
+  tab.document.body.innerText = "Loading";
+  assert.equal(snapshot().empty, false);
+  tab.document.body.innerText = "Verify you are human";
+  assert.equal(snapshot().status, "blocked");
+  assert.equal(snapshot().checkpointOnly, false);
+  assert.equal(tab.requests.length, 0);
+});
+
+test("A failed search service reports its HTTP status without calling it verification", async () => {
+  const tab = createTab();
+  await tab.loadList(response({}, {status:503}));
+  assert.match(tab.status().message, /HTTP 503/);
+});

@@ -233,6 +233,9 @@ def initialize() -> None:
         # Create these only after legacy databases have received the columns above.
         db.execute("""CREATE INDEX IF NOT EXISTS idx_products_radar
                       ON products(monthly_sold, id, price, category, created_at, monthly_sold_estimated)""")
+        # Keyword searches read only this index before loading the requested page.
+        db.execute("""CREATE INDEX IF NOT EXISTS idx_products_search
+                      ON products(platform, monthly_sold, id, price, category, title, shop_name, item_id)""")
         db.execute("""CREATE INDEX IF NOT EXISTS idx_products_dashboard_fast
                       ON products(platform, category, price, monthly_sold,
                                   monthly_sold_estimated, created_at, is_favorite)""")

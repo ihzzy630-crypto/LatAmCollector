@@ -270,3 +270,58 @@ for (const phase of ["arrive", "read", "next"]) {
     assert.equal(JSON.stringify(state), saved);
   });
 }
+
+test("A pending verification is not reported as completed and returning to the list updates the hint", () => {
+  const { pausedHint } = globalThis.LatAmQueue;
+  const entry = listingEntry(rootUrl);
+  const tab = { url: entry.url, status: "complete" };
+  const snapshot = { key:entry.key, status:{empty:true, brokenTitle:true} };
+  assert.match(pausedHint({...tab, pendingUrl:HOME+"verify/traffic"},entry,snapshot), /尚未确认/);
+  assert.match(pausedHint(tab,entry,snapshot), /标题未加载完整/);
+  snapshot.status = {status:"blocked", message:"HTTP 429",empty:true};
+  assert.equal(pausedHint(tab,entry,snapshot), "HTTP 429");
+  snapshot.status = {status:"ready",total:10};
+  assert.match(pausedHint(tab,entry,snapshot), /识别到商品/);
+});
+
+test("Two uncertain lists stop the queue and resume the correct entry before revisiting deferred work", async () => {
+  const state = makeState(listingEntry(rootUrl),listingEntry(childUrl),listingEntry(searchUrl));
+  const order = [];
+  const io = {save:async()=>{}, arrive:async e=>order.push(e.key), next:async()=>false,
+    read:async()=>({incomplete:"无结果"}), addChildren:async()=>assert.fail()};
+  await runQueue(state,io,new AbortController().signal);
+  assert.deepEqual(state.entries.map(e=>e.status),["queued","paused","queued"]);
+  assert.equal(state.needsReview,true);
+  io.read = async e=>makeReceipt(e.key);
+  io.addChildren = async()=>{};
+  await runQueue(state,io,new AbortController().signal);
+  assert.equal(order[2],state.entries[1].key);
+  assert.equal(state.status,"done");
+  assert.deepEqual(state.entries.map(e=>e.saved),[8,8,8]);
+});
+
+test("An empty screen must settle, is never reloaded, and cannot hide a late save or a block", async () => {
+  const code = require("node:fs").readFileSync(require.resolve("../chrome_extension/queue.js"),"utf8");
+  const entry = makeEntry(listingEntry(rootUrl));
+  const tab = {id:1,url:entry.url,status:"complete"};
+  let clock = 0, status, receipt, onWait;
+  const context = {core:globalThis.LatAmQueue,currentMode:false,Date:{now:()=>clock},
+    chrome:{tabs:{get:async()=>tab}},workerTab:async()=>tab,verifyLocal:async()=>{},setRefreshTarget:async()=>{},
+    save:async()=>{},sleep:async ms=>{clock+=ms;onWait?.();},
+    messageTab:async()=>({status,key:entry.key,receipt})};
+  require("node:vm").runInNewContext(code.slice(code.indexOf("function runIO("),code.indexOf('el("page-limit").onchange')),context);
+  const io = context.runIO(new AbortController().signal);
+  await io.arrive(entry,true,true);
+  status = {status:"idle",platform:"shopee",empty:true,brokenTitle:true};
+  receipt = {kind:"search",id:"zero",phase:"saved",listingKey:entry.key,count:0,lastPage:true};
+  assert.match((await io.read(entry,"")).incomplete,/标题/);
+  assert.ok(clock>=3500 && clock<6000);
+  status.brokenTitle = false;
+  assert.equal(await io.read(entry,""),receipt);
+  receipt.lastPage = false;
+  await assert.rejects(io.read(entry,"previous"),/无结果/);
+  onWait = ()=>{receipt={...receipt,count:4,id:"late"};};
+  assert.equal((await io.read(entry,"")).count,4);
+  status = {...status,status:"blocked",message:"HTTP 403"};
+  await assert.rejects(io.read(entry,""),/HTTP 403/);
+});

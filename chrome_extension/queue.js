@@ -29,7 +29,30 @@ let editing = false;
 let openLists = [];
 let scanId = 0;
 let scannedLists = false;
+let livePause = null;
+let probeId = 0;
 
+// Read only the queue's own tab. Never rewrite saved progress from a late reply.
+async function inspectPause() {
+  const id = ++probeId;
+  if (!panelActive || document.hidden || editing || state.status !== "paused" || !state.needsReview) return;
+  const entry = state.entries.find(item => item.key === state.currentKey);
+  if (!entry) return;
+  const tab = await workerTab();
+  const snapshot = tab && await messageTab(tab.id, "LATAM_QUEUE_STATUS");
+  if (id !== probeId || editing || state.status !== "paused" || entry.key !== state.currentKey) return;
+  const hint = !tab && currentMode ? "原采集页已关闭，请从商品列表重新开始。" : core.pausedHint(tab, entry, snapshot);
+  const message = entry.message && !/验证|已跳转/.test(entry.message) && entry.message !== hint
+    ? entry.message + " 当前状态：" + hint : hint;
+  if (livePause?.entry === entry && livePause.message === message) return;
+  livePause = { entry, message };
+  render();
+}
+
+function displayMessage(entry) {
+  return livePause?.entry === entry && entry.status === "paused" && state.needsReview
+    ? livePause.message : entry.message;
+}
 async function scanLists() {
   if (currentMode) return;
   if (!panelActive) return;
@@ -96,15 +119,16 @@ function render() {
     added += entry.added || 0;
     skipped += entry.skipped || 0;
   }
+  const pending = done < state.entries.length;
   for (const input of document.querySelectorAll("[data-edit]")) input.disabled = locked;
-  el("open-lists").hidden = !hasPending() || !openLists.length;
+  el("open-lists").hidden = !pending || !openLists.length;
   const available = openLists.length;
   el("complete-sorts").disabled = locked || !state.entries.length;
   el("clear-done").disabled = locked || done === 0;
   el("requeue-done").disabled = locked || done === 0;
-  el("start").disabled = locked || (!hasPending() && !available);
+  el("start").disabled = locked || (!pending && !available);
   el("start").textContent = state.status === "paused" ? "继续采集" : "一键开始";
-  if (!hasPending() && !currentMode) {
+  if (!pending && !currentMode) {
     if (openLists.length) el("start").textContent = `采集已打开的 ${openLists.length} 个列表`;
   }
   el("return-worker").hidden = currentMode || !current || state.status !== "paused";
@@ -112,7 +136,7 @@ function render() {
   const stopping = controller?.signal.aborted || (!controller && editing);
   el("pause").disabled = !running || stopping;
   el("stop").disabled = stopping || (!running && state.status !== "paused" && !state.needsReview);
-  if (state.status === "stopped" && !running && hasPending()) el("start").textContent = "重新开始";
+  if (state.status === "stopped" && !running && pending) el("start").textContent = "重新开始";
   el("show-worker").disabled = currentMode ? !state.entries.length : !current && !state.entries.some((entry) => entry.pages.length);
   if (document.activeElement !== el("page-limit")) el("page-limit").value = state.pageLimit;
   setText("queue-stats", `已结束 ${done}/${state.entries.length} 个入口 · 入库 ${number.format(saved)} 条次 · 新增 ${number.format(added)} 件 · 跳过 ${number.format(skipped)} 条次`);
@@ -120,10 +144,11 @@ function render() {
   el("completion").max = state.entries.length || 1;
   el("completion").value = done;
   el("completion").hidden = currentMode || !state.entries.length;
-  const message = running && current ? `${current.label} · ${current.message}` : state.message;
+  const message = running && current ? `${current.label} · ${current.message}` : current && state.status === "paused" ? displayMessage(current) : state.message;
+  const hint = openLists.length ? "同一列表的不同分页只采一次。" : "请先打开 Shopee 分类页或搜索结果页。";
   let statusText = message || "已加入队列，点击开始采集。";
   if (currentMode) statusText = message || "等待当前列表加载。";
-  else if (!hasPending()) statusText = state.status === "done" ? "队列已完成。可重采已结束的入口。" : (openLists.length ? "同一列表的不同分页只采一次。" : "请先打开 Shopee 分类页或搜索结果页。");
+  else if (!pending) statusText = state.status === "done" ? "队列已完成。可重采已结束的入口。" : hint;
   if (state.needsReview && !running && !currentMode) {
     statusText += " 如需结束，点「停止队列」或直接移除入口。";
   }
@@ -164,9 +189,10 @@ function renderEntries() {
     if (filter && entry.status !== filter) continue;
     if (query && ![entry.label, entry.url].some(value => value.toLowerCase().includes(query))) continue;
 
+    const message = displayMessage(entry);
     const cached = rowCache.get(entry.key);
     if (cached && cached.locked === locked &&
-        cached.status === entry.status && cached.message === entry.message && cached.pages === entry.pages.length &&
+        cached.status === entry.status && cached.message === message && cached.pages === entry.pages.length &&
         cached.saved === entry.saved && cached.added === entry.added && cached.skipped === entry.skipped &&
         cached.label === entry.label && cached.url === entry.url && cached.refresh === entry.refreshProducts) {
       rows.push(cached.row);
@@ -174,7 +200,7 @@ function renderEntries() {
       continue;
     }
     const row = document.createElement("tr");
-    nextCache.set(entry.key, { row, locked, status: entry.status, message: entry.message,
+    nextCache.set(entry.key, { row, locked, status: entry.status, message,
       pages: entry.pages.length, saved: entry.saved, added: entry.added, skipped: entry.skipped,
       label: entry.label, url: entry.url, refresh: entry.refreshProducts });
     row.dataset.key = entry.key;
@@ -206,10 +232,10 @@ function renderEntries() {
     listing.append(tag, link);
     const status = row.insertCell();
     status.textContent = ENTRY_LABELS[entry.status];
-    if (entry.message) {
+    if (message) {
       const detail = document.createElement("span");
       detail.className = "entry-message";
-      detail.textContent = entry.message;
+      detail.textContent = message;
       status.append(detail);
     }
     row.insertCell().textContent = String(entry.pages.length);
@@ -300,6 +326,7 @@ async function exclusive(work, silent = false) {
       } finally {
         editing = false;
         render();
+        if (state.needsReview) void inspectPause();
       }
     });
   } catch (error) {
@@ -429,6 +456,7 @@ function runIO(signal) {
     if (currentMode) {
       throw new core.QueuePause("原 Shopee 标签页已关闭或切换列表。请回到该列表，或在要采集的标签页重新开始。", true);
     }
+    if (!worker && needsReview) throw new core.QueuePause(core.pausedHint(null, entry), true);
     if (needsReview || (worker?.url && !core.publicShopeeUrl(worker.url))) {
       throw new core.QueuePause("请先处理采集页提示，再点「返回当前入口」，确认列表后继续采集。", true);
     }
@@ -458,6 +486,7 @@ function runIO(signal) {
     const deadline = started + 40000;
     let nextCardCheck = started + 3000;
     let reloadedForRefresh = false;
+    let emptySince = null;
     let waitingFor = "采集页连接";
     while (Date.now() < deadline) {
       signal.throwIfAborted();
@@ -473,7 +502,10 @@ function runIO(signal) {
         const snapshot = await messageTab(tabId, "LATAM_QUEUE_STATUS");
         signal.throwIfAborted();
         const status = snapshot?.status;
-        if (status?.status === "blocked") throw new core.QueuePause(status.message, true);
+        if (status?.status === "blocked") {
+          const reason = status.checkpointOnly && status.empty ? core.emptyReason(status) + "。上次暂停尚未恢复，请检查采集页。" : status.message;
+          throw new core.QueuePause(reason, true);
+        }
         if (tab.status === "complete" && !matchesListing(entry, page) && Date.now() - navigatingSince > 2000) {
           throw new core.QueuePause("商品列表、排序或筛选已改变。请检查采集页后继续。", true);
         }
@@ -485,8 +517,9 @@ function runIO(signal) {
           }
           waitingFor = receipt?.phase === "saving" ? "本地平台确认保存" : "当前页的新入库回执";
           const fresh = receipt?.id && receipt.id !== previous && receipt.id !== staleReceipt;
-          if (fresh && receipt.phase === "saved" && receipt.listingKey === page.key) {
-            if (!entry.refreshProducts || receipt.refreshProducts || !receipt.count) return receipt;
+          const saved = fresh && receipt.phase === "saved" && receipt.listingKey === page.key;
+          if (saved && receipt.count > 0) {
+            if (!entry.refreshProducts || receipt.refreshProducts) return receipt;
             if (reloadedForRefresh) throw new core.QueuePause("未能更新已采集商品。请重启新版平台并重新加载采集助手。");
             // A paused entry may have loaded before the queue enabled refresh for this tab.
             reloadedForRefresh = true;
@@ -494,6 +527,19 @@ function runIO(signal) {
             signal.throwIfAborted();
             await chrome.tabs.reload(tabId);
             continue;
+          }
+          // Recheck the existing tab, never reload or mark complete on an empty widget alone.
+          if (tab.status === "complete" && !tab.pendingUrl && status.empty &&
+              receipt?.phase !== "saving" && receipt?.phase !== "error" && status.status !== "running") {
+            emptySince ??= Date.now();
+            if (Date.now() - emptySince >= 3500) {
+              if (!status.brokenTitle && saved && receipt.kind === "search" && receipt.count === 0 && receipt.lastPage) return receipt;
+              const reason = core.emptyReason(status);
+              if (currentMode || previous || entry.pages?.length) throw new core.QueuePause(reason + "，已保留进度。", true);
+              return { incomplete: reason + "，等待补采" };
+            }
+          } else {
+            emptySince = null;
           }
           if (tab.status !== "complete") {
             await sleep(700, signal, tabId);
@@ -640,6 +686,8 @@ el("requeue-done").onclick = () => exclusive(async () => {
 });
 async function startRun() {
   if (!hasPending()) return;
+  livePause = null;
+  ++probeId;
   controller = new AbortController();
   state.runId = crypto.randomUUID();
   state.message = "";
@@ -765,6 +813,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (value && !editing) {
     state = value;
     render();
+    if (state.needsReview) void inspectPause();
   }
 });
 
@@ -778,6 +827,20 @@ chrome.storage.onChanged.addListener((changes, area) => {
   }
   await load();
   render();
+  let pauseTimer;
+  function scheduleProbe() {
+    clearTimeout(pauseTimer);
+    if (state.status === "paused" && state.needsReview && panelActive && !document.hidden) {
+      pauseTimer = setTimeout(inspectPause, 300);
+    }
+  }
+  chrome.tabs.onRemoved.addListener(scheduleProbe);
+  chrome.tabs.onUpdated.addListener((id, change) => {
+    if (change.status === "complete" || change.url) scheduleProbe();
+  });
+  window.addEventListener("focus", scheduleProbe);
+  document.addEventListener("visibilitychange", scheduleProbe);
+  scheduleProbe();
   if (!currentMode) {
     let scanTimer;
     function scheduleScan() {
@@ -790,7 +853,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
         const changed = panelActive !== event.data.active;
         panelActive = event.data.active === true;
         if (changed && panelActive && pendingRender) render();
-        if (changed) scheduleScan();
+        if (changed) { scheduleScan(); scheduleProbe(); }
       });
       parent.postMessage("LEIDA_BATCH_READY", dashboardOrigin);
     }

@@ -1,4 +1,4 @@
-Leida 助手 v0.10.40 · Shopee 巴西站
+Leida 助手 v0.10.47 · Shopee 巴西站
 
 安装：在 Chrome 打开 chrome://extensions，开启开发者模式，加载安装目录下的 chrome_extension 文件夹。升级时在该页面点击「重新加载」，随后刷新 Shopee 页面。
 

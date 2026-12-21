@@ -645,3 +645,7 @@ code { background: var(--accent-soft); color: var(--accent); border-radius: 4px;
 .profit-tabs { display: flex; gap: .5rem; padding: .5rem; margin-bottom: 1rem; }
 .profit-tabs button { border: 0; border-radius: .4rem; padding: .65rem 1rem; background: transparent; color: inherit; cursor: pointer; }
 .profit-tabs button[aria-pressed="true"] { background: #e1f4f0; color: #067266; font-weight: 700; }
+#review-product-results { overflow-x:auto; }
+.saved-products { width:100%; min-width:720px; }
+.saved-products td:first-child { width:46%; white-space:normal; overflow-wrap:anywhere; }
+.saved-products td:not(:first-child) { white-space:nowrap; }

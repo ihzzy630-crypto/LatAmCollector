@@ -5,7 +5,7 @@ from playwright.sync_api import sync_playwright
 root=Path(__file__).resolve().parents[1]
 ext=root/'chrome_extension'
 with sync_playwright() as p, tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
- b=p.chromium.launch_persistent_context(tmp,channel="msedge",headless=True,args=[f'--load-extension={ext}',f'--disable-extensions-except={ext}'],viewport={'width':1440,'height':810})
+ b=p.chromium.launch_persistent_context(tmp,channel="msedge",headless=True,device_scale_factor=1.5,args=[f'--load-extension={ext}',f'--disable-extensions-except={ext}'],viewport={'width':1440,'height':810})
  page=b.pages[0]
  page.set_default_timeout(6000)
  page.on("pageerror",lambda e:print('ERROR',e))
@@ -16,16 +16,22 @@ with sync_playwright() as p, tempfile.TemporaryDirectory(ignore_cleanup_errors=T
   path=urlsplit(r.request.url).path
   if path=='/':return r.fulfill(path=root/'static/index.html',content_type="text/html")
   if path.startswith('/static/'):return r.fulfill(path=root/path[1:],content_type='text/css' if path.endswith('css') else 'application/javascript')
+  if path.endswith('/image'):return r.fulfill(content_type='image/svg+xml',body='<svg xmlns="http://www.w3.org/2000/svg"/>')
   if path=='/api/products':
    req.append(path)
    if 'facets_only' in r.request.url:return r.fulfill(json={'category_groups':[],'category_counts':{}})
-   return r.fulfill(json={'total':100,'page':1,'pages':1,'items':[dict(id=i+1,title='Leida item '+str(i),platform='shopee',price=38) for i in range(100)]})
+   return r.fulfill(json={'total':100,'page':1,'pages':1,'items':[dict(id=i+1,title='Leida item '+str(i),platform='shopee',price=38,image_url=f'https://down-br.img.susercontent.com/file/mock{i}') for i in range(100)]})
   return r.fulfill(json={'version':'0.10.37'})
  b.route('http://127.0.0.1:8765/**',handle)
  page.goto('http://127.0.0.1:8765/?page=products')
  print('workers',len(b.service_workers),'frames',len(page.frames))
  page.wait_for_selector('#product-cards > *')
  assert len(page.frames)==1
+ urls=page.locator("#product-cards img").evaluate_all("imgs => imgs.map(i => i.getAttribute('src') || i.dataset.src)")
+ assert len(urls)==100 and all("size=160&" in url for url in urls)
+ assert page.locator('#product-cards img[fetchpriority=high]').count()==10
+ assert page.locator('#product-cards img[data-src]').count()>0
+ print('PASS high DPI small images, first row priority, lazy loading')
  page.fill('#q','Colchao')
  page.evaluate('scrollTo(0,400)')
  page.click('[data-page=batch]')
@@ -35,14 +41,24 @@ with sync_playwright() as p, tempfile.TemporaryDirectory(ignore_cleanup_errors=T
  f=page.frames[-1]
  f.wait_for_selector('#queue-status')
  print(f.evaluate("async()=>[await chrome.runtime.sendMessage({type:'LEIDA_BATCH_OWNER'}),!!chrome.storage.session,await navigator.locks.request('test',()=>true)]"))
- f.click('#tab-keyword')
+ assert f.locator('#opened').is_visible() and not f.locator('[role=tab]').count()
+ assert f.evaluate("""async()=>{
+   const saved = core.queuedEntry(core.keywordEntry("Vassouras"));
+   saved.pages = ["first"]; saved.status = "paused";
+   const mixed = {...state,status:"paused",currentKey:saved.key,entries:[{...saved,key:"legacy1",site:"shein",url:"https://br.shein.com/list"}, saved, {...saved,key:"legacy2",site:"amazon_br",url:"https://www.amazon.com.br/s?k=test"}]};
+   await stateStore.set({[STATE_KEY]:mixed});
+   await load();
+   const cleaned=(await stateStore.get(STATE_KEY))[STATE_KEY];
+   return cleaned.entries.length===1 && cleaned.currentKey===saved.key &&
+          cleaned.status==="paused" && cleaned.entries[0].pages[0]==="first";
+ }""")
  for i in range(3):
   page.click('#batch-back')
   page.wait_for_selector('#products')
   print('return',page.input_value('#q'),page.evaluate("scrollY"),len(req))
   assert page.input_value('#q')=='Colchao' and len(req)==2 and page.evaluate('scrollY')==400
   page.click('[data-page=batch]')
-  assert f.get_attribute('#tab-keyword','aria-selected')=='true'
+  assert f.locator('#opened').is_visible()
  print('render ms',f.evaluate("""()=>{
  state.status='running';state.entries=Array.from({length:349},(_,i)=>core.queuedEntry(core.keywordEntry('item'+i)));
  render();let times=[];
