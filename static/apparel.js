@@ -30,7 +30,7 @@ export async function mount(root, ui, refresh) {
     const link = document.createElement("link");
     link.rel = "stylesheet";
     link.id = "apparel-style";
-    link.href = "/static/apparel.css?v=0.10.48";
+    link.href = "/static/apparel.css?v=0.10.49";
     document.head.append(link);
   }
   root.innerHTML = '<div class="panel panel-body" role="status">正在读取本机商品和逐次销量…</div>';

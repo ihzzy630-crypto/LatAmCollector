@@ -1,4 +1,4 @@
-# Leida v0.10.48
+# Leida v0.10.49
 
 巴西 Shopee 选品与本地数据管理。商品、销量快照、评论、收藏和备注存放在安装目录的 `data` 文件夹。升级不会删除旧平台历史数据；界面与采集只使用 Shopee。
 
@@ -39,7 +39,7 @@
 
 ## Windows 升级
 
-在原安装目录更新主程序和 `chrome_extension`，保留整个 `data` 文件夹。先关闭运行中的 Leida，更新后重新打开，在 `chrome://extensions` 重新加载 Leida 助手，再刷新已打开的 Shopee 页面。主程序与助手版本都应显示 0.10.48。
+在原安装目录更新主程序和 `chrome_extension`，保留整个 `data` 文件夹。先关闭运行中的 Leida，更新后重新打开，在 `chrome://extensions` 重新加载 Leida 助手，再刷新已打开的 Shopee 页面。主程序与助手版本都应显示 0.10.49。
 
 新电脑可从源码运行 `run_windows.bat`，或运行 `build_windows.bat` 构建 `dist/LatAmCollector.exe`。完整安装器需要 Inno Setup 6，运行 `windows/build-setup.ps1`。构建依赖见 `requirements.txt`。
 

@@ -44,7 +44,7 @@ from .review_capture import reconcile_review_identity, review_target
 PLATFORM_HOST = "127.0.0.1"
 PLATFORM_PORT = 8765
 PLATFORM_URL = f"http://{PLATFORM_HOST}:{PLATFORM_PORT}"
-APP_VERSION = "0.10.48"
+APP_VERSION = "0.10.49"
 
 
 def resource_path(relative: str) -> Path:

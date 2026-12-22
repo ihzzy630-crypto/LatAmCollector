@@ -1,5 +1,5 @@
 // Unit prices and costs in BRL. Demand samples represent units, never orders.
-import {landedLimits,platformDefaults,logistics} from "./platform_costs.js?v=0.10.48";
+import {landedLimits,platformDefaults,logistics} from "./platform_costs.js?v=0.10.49";
 export const GOAL = 1001;
 export const specs = [
   ["days", "在途天数", 60, 1, 365, 1], ["buffer", "清关上架天数", 7, 0, 90, 1],

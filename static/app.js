@@ -1289,7 +1289,7 @@ async function showReviews() {
   loadReviewProduct();
   loadReviews(reviews.page);
   try {
-    if (!reviewTools) ({ reviewTools } = await import("./review_tools.js?v=0.10.48"));
+    if (!reviewTools) ({ reviewTools } = await import("./review_tools.js?v=0.10.49"));
     if (currentPage === "reviews" && id === reviews.scope) reviewTools.show(id);
   } catch {
     byId("review-translation-status").textContent = "评论工具加载失败，请刷新页面";
@@ -1307,7 +1307,7 @@ document.querySelectorAll("[data-profit-tab]").forEach(button => {
     byId("profit-legacy").hidden=active!=="legacy";
     byId("profit-mercadolivre").hidden=active!=="mercadolivre";
     byId("profit-dual").hidden=!["tk","shopee"].includes(active);
-    if (active==="legacy") import("./profit.js?v=0.10.48").then(m=>m.mount(byId("profit-legacy")));
+    if (active==="legacy") import("./profit.js?v=0.10.49").then(m=>m.mount(byId("profit-legacy")));
     else if (active!=="mercadolivre") profitView?.select(active);
   });
 });
@@ -1315,7 +1315,7 @@ const pageLoaders = {
   arrival: async (refresh = false) => {
     const root = byId("arrival");
     try {
-      const { mount } = await import("./arrival.js?v=0.10.48");
+      const { mount } = await import("./arrival.js?v=0.10.49");
       if (currentPage === "arrival") await mount(root, { api, jsonOptions, escapeHtml, productImage,
         observeImages, showSalesHistory, showPriceHistory, toast }, refresh);
     } catch (error) {
@@ -1325,7 +1325,7 @@ const pageLoaders = {
   apparel: async (refresh = false) => {
     const root = byId("apparel");
     try {
-      const { mount } = await import("./apparel.js?v=0.10.48");
+      const { mount } = await import("./apparel.js?v=0.10.49");
       if (currentPage === "apparel") await mount(root, { api, jsonOptions, escapeHtml, number, money,
         productImage, observeImages, showSalesHistory, showPriceHistory, toast, navigate }, refresh);
     } catch (error) {
@@ -1333,7 +1333,7 @@ const pageLoaders = {
     }
   },
   profit: async () => {
-    const { mount } = await import("./dual_profit.js?v=0.10.48");
+    const { mount } = await import("./dual_profit.js?v=0.10.49");
     profitView ??= mount(byId("profit-dual"));
     if (profitProduct) profitView.product(profitProduct);
     if (["tk","shopee"].includes(profitKind)) profitView.select(profitKind);

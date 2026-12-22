@@ -1,7 +1,7 @@
 import {GOAL, specs, defaults, examples, keyOf, schedule, rate, risk, screen, priceStress,
-  feeRoom, bundle, reallocate} from "./arrival_model.js?v=0.10.48";
+  feeRoom, bundle, reallocate} from "./arrival_model.js?v=0.10.49";
 
-import {measure, minimumPrice} from "./platform_costs.js?v=0.10.48";
+import {measure, minimumPrice} from "./platform_costs.js?v=0.10.49";
 
 const FOOD = "食品保鲜罩 · 100只";
 const newUnit = () => ({land:5,price:12,fixed:"",extra:0,bill:"",before:"",after:""});
@@ -77,7 +77,7 @@ export async function mount(root, ui, refresh) {
   if (!document.getElementById("arrival-style")) {
     const style = document.createElement("link");
     style.rel="stylesheet";
-    style.href="/static/arrival.css?v=0.10.48";
+    style.href="/static/arrival.css?v=0.10.49";
     style.id="arrival-style";
     document.head.append(style);
   }

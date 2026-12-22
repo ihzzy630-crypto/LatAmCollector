@@ -64,7 +64,7 @@ def listed_url(product_id, version):
 
 _client = httpx.Client(timeout=5, limits=httpx.Limits(max_connections=6, max_keepalive_connections=6,
                                                       keepalive_expiry=30),
-                       headers={"User-Agent": "Leida/0.10.48", "Accept": "image/*"})
+                       headers={"User-Agent": "Leida/0.10.49", "Accept": "image/*"})
 
 
 def download(url: str) -> bytes:

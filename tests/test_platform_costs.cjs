@@ -113,3 +113,26 @@ test("Workbook inspection counts missing cells separately and locates all mismat
     land:2, tk:1, shopee:1, missing:5, diffs:["BE102", "U102", "AC102"]
   });
 });
+
+test("A first typed price belongs to its platform, shared costs survive switching", async () => {
+  const {blank,fieldOwner}=await import("../static/dual_profit.js");
+  const {measure,minimumPrice,costing}=await ready;
+  const x=blank();
+  assert.equal(x.shopee.price,null);
+  fieldOwner(x,"shopee","price").price=12;
+  assert.equal(x.tk.price,null);
+  fieldOwner(x,"tk","price").price=14;
+  fieldOwner(x,"shopee","total").total=5;
+  assert.equal(x.price,undefined);
+  assert.equal(x.shopee.price,12);
+  assert.equal(x.tk.price,14);
+  const total=costing(x).total;
+  near(measure("shopee",x.shopee.price,total,x.shopee).profit,-2.78);
+  near(measure("tk",x.tk.price,total,x.tk).profit,-1.44);
+  assert.equal(minimumPrice("shopee",total,x.shopee),16.97);
+  fieldOwner(x,"shopee","ads").ads=0;
+  assert.equal(minimumPrice("shopee",total,x.shopee),12.67);
+  assert.equal(minimumPrice("shopee",total,{...x.shopee,tax:null}),null);
+  assert.equal(x.tk.ads,15);
+  assert.equal(blank().shopee.price,null);
+});

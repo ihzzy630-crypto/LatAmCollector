@@ -1,12 +1,14 @@
-import {platformDefaults, logistics, costing, measure, minimumPrice, inspectRows} from "./platform_costs.js?v=0.10.48";
+import {platformDefaults, logistics, costing, measure, minimumPrice, inspectRows} from "./platform_costs.js?v=0.10.49";
 
 const names={tk:"TK",shopee:"Shopee"};
 const fmt=n=>Number.isFinite(n)?n.toFixed(2):"—";
 const brl=n=>Number.isFinite(n)?"R$ "+fmt(n):"—";
 const asPct=n=>Number.isFinite(n)?fmt(n)+"%":"—";
 const signed=n=>`<span class="${n<0?"pf-bad":""}">${fmt(n)}</span>`;
-const blank=()=>({...logistics,mode:"total",total:5,
-  shopee:{...platformDefaults.shopee},tk:{...platformDefaults.tk}});
+export const blank=()=>({...logistics,mode:"total",total:5,
+  shopee:{...platformDefaults.shopee,price:null},tk:{...platformDefaults.tk,price:null}});
+// A blank sale price is platform-specific even before the first keystroke.
+export const fieldOwner=(data,kind,key)=>["price","target","ads","tax","creator"].includes(key) ? data[kind] : data;
 const fields={
   price:"成交价 R$",target:"目标利润率 %",ads:"广告 %",tax:"税费 %",creator:"达人佣金 %",
   total:"预估综合成本 R$",land:"到仓成本 R$",
@@ -78,7 +80,7 @@ export function mount(root) {
       <div class="table-scroll pf-compare"><table><thead><tr><th>情景</th><th>售价 R$</th><th>广告</th><th>利润 R$</th><th>利润率</th></tr></thead>
       <tbody>${[["原价",m],["无广告",natural],["压力",stress]].filter(([,v])=>v).map(([k,v])=>
         `<tr><td>${k}</td><td>${fmt(v.price)}</td><td>${asPct(v.ads/v.price*100)}</td><td>${signed(v.profit)}</td><td>${asPct(v.margin)}</td></tr>`).join("")}</tbody></table></div>
-      <p class="muted">压力按降价 10%、广告增加 5 个百分点计算。保本和目标价取满足条件的最低分位，跨档需重新核算。</p>
+      <p class="muted">压力按降价 10%、广告增加 5 个百分点计算。保本和目标价取满足条件的最低售价，精确到分。跨档需重新核算。</p>
       <details class="pf-compare"><summary>逐项成本与平台费</summary>
       ${parts.filter(([,n])=>Number.isFinite(n)).map(([label,n])=>`<div class="pf-line">${label}<b>${brl(n)}</b></div>`).join("")}</details>`;
   }
@@ -89,7 +91,7 @@ export function mount(root) {
     form.elements.mode.value=data.mode;
     for(const input of form.querySelectorAll("input")) {
       const k=input.name;
-      input.value=(k in data[kind]?data[kind][k]:data[k])??"";
+      input.value=fieldOwner(data,kind,k)[k]??"";
     }
     $("[data-help]").textContent=({total:"金额已含采购、物流、货损和仓库操作，不再另扣。请用报价替换预估值。",
       land:"在到仓成本上加一次货损和仓库操作费。",carton:"海运按箱体积加 3% 后除以每箱销售份数，采购与内陆运费均乘汇率。"}[data.mode])+
@@ -102,7 +104,7 @@ export function mount(root) {
     const row=rows[index];
     data=blank();
     if(row) {
-      data={...data,...row,mode:"carton"};
+      data={...data,...row,total:null,mode:"carton"};
       for(const k of ["shopee","tk"]) data[k]={...platformDefaults[k],...row[k]};
     } else if(product) {
       data.shopee.price=product.price;
@@ -118,13 +120,13 @@ export function mount(root) {
     edited=true;
     if(k==="mode") {
       const c=costing(data);
-      if(c && input.value==="total") data.total=Number(c.total.toFixed(8));
+      if(input.value==="total") data.total=c ? Number(c.total.toFixed(8)) : null;
       if(c?.land!=null && input.value==="land") data.land=Number(c.land.toFixed(8));
       data.mode=input.value;
       render();
       return;
     }
-    (k in data[kind]?data[kind]:data)[k]=input.valueAsNumber;
+    fieldOwner(data,kind,k)[k]=input.valueAsNumber;
     update();
   };
   $("[data-new]").onclick=()=>choose(-1);
@@ -144,7 +146,7 @@ export function mount(root) {
       rows=imported;
       sku.replaceChildren(new Option("手动核算","-1"),...rows.map((r,i)=>new Option(r.label,i)));
       sku.disabled=false;
-      status.textContent=`${rows.length} 行 · 核对一致　到仓 ${stats.land}　Shopee ${stats.shopee}　TK ${stats.tk}${stats.missing?"　缺值 "+stats.missing+" 项":""}${stats.diffs.length?"　差异 "+stats.diffs.join("、"):""}`;
+      status.textContent=`${rows.length} 行 · 一致项数　到仓 ${stats.land}　Shopee ${stats.shopee}　TK ${stats.tk}${stats.missing?"　缺值 "+stats.missing+" 项":""}${stats.diffs.length?"　差异 "+stats.diffs.join("、"):""}`;
       choose(0);
       const audit=$("[data-audit]");
       const dest=audit.querySelector("tbody");
